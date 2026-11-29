@@ -480,6 +480,7 @@ let reconnectInFlight=false;
 function pdvDaySalesCount(){return (state.sales||[]).filter(s=>s.type==='PDV'&&String(s.date).slice(0,10)===cashBusinessDay()&&['Fechado','Parcialmente devolvido','Devolvido','Trocado'].includes(s.status)).length;}
 function showConnectionStatus(){
   document.querySelectorAll('[data-pdv-today-count]').forEach(node=>node.textContent=String(pdvDaySalesCount()));
+  document.querySelectorAll('[data-pdv-next-number]').forEach(node=>node.textContent='nº '+nextId(state.sales));
   const shell=document.querySelector('.app-shell');if(!shell)return;
   const pending=hasPendingLocalChanges();
   const indicator=document.querySelector('.pt-status');if(indicator){indicator.classList.toggle('online',apiOnline);indicator.classList.toggle('offline',!apiOnline);for(const node of indicator.childNodes)if(node.nodeType===3)node.textContent=apiOnline?'Online':'Offline';}
@@ -558,6 +559,7 @@ function save(options={}) {
         pendingLocalMemory=JSON.stringify(currentContent)!==JSON.stringify(sentContent);
         try{cacheTenantState();if(pendingLocalMemory)localStorage.setItem("tortelaplus-pending-sync","1");else localStorage.removeItem("tortelaplus-pending-sync");}catch{}
         try{localStorage.setItem('tortelaplus-last-confirmed-'+tenantCode,new Date().toISOString());}catch{}
+        if(!pendingLocalMemory&&pdvCompletionMessage.includes('pendente de envio à central')){const confirmedSale=state.sales.find(s=>s.id===lastPdvSaleId);if(confirmedSale){pdvCompletionMessage=`Venda ${confirmedSale.id} confirmada na central · ${money(confirmedSale.total)}.`;const note=document.querySelector('.pdv-sale-success');if(note)note.textContent=pdvCompletionMessage;}}
         showConnectionStatus();
         return true;
       } catch (error) {
@@ -580,7 +582,9 @@ function save(options={}) {
               try{
                 const rebased=window.SaleSync.rebase(remote,live,journal.pending,journal.base);
                 preservePendingLocalState('Conciliacao automatica por identificador unico de venda');
+                const lastOperation=(live.sales||[]).find(s=>s.id===lastPdvSaleId)?.operationId;
                 state=withDefaults(rebased.state);
+                if(lastOperation)lastPdvSaleId=state.sales.find(s=>s.operationId===lastOperation)?.id||lastPdvSaleId;
                 durableVersion=await window.DurableStore.checkpoint(state,{rebased:rebased.remaining,confirmedBase:rebased.base});
                 await window.DurableStore.acknowledge(tenantCode,(remote.sales||[]).map(s=>s.operationId).filter(Boolean),undefined,rebased.base);
                 try{cacheTenantState();}catch{}
@@ -3941,7 +3945,7 @@ function renderPdv() {
       <aside class="pdv-side">
         <div class="pdv-side-head">
           <div class="pdv-title">${terminal.cashNumber ? escapeHtml(terminal.name.toUpperCase()) + " ABERTO" : "CAIXA ABERTO"}</div>
-          <div class="pdv-meta"><div class="pdv-next-sale"><span>Próxima venda</span><strong>nº ${nextId(state.sales)}</strong></div><span>${new Date().toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})}</span><div class="pdv-day-counter" aria-label="Contagem de vendas concluídas hoje na loja"><span>Vendas concluídas hoje</span><b data-pdv-today-count>${pdvDaySalesCount()}</b><small>Nesta loja · sem canceladas</small></div></div>
+          <div class="pdv-meta"><div class="pdv-next-sale"><span>Próxima venda</span><strong data-pdv-next-number>nº ${nextId(state.sales)}</strong></div><span>${new Date().toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})}</span><div class="pdv-day-counter" aria-label="Contagem de vendas concluídas hoje na loja"><span>Vendas concluídas hoje</span><b data-pdv-today-count>${pdvDaySalesCount()}</b><small>Nesta loja · sem canceladas</small></div></div>
           <div class="pdv-client"><strong>Cliente:</strong> <span id="pdv-client-label">${escapeHtml(pdvSelectedCustomer?.name || "Consumidor Final")}</span></div>
         </div>
         <div class="pdv-brand">

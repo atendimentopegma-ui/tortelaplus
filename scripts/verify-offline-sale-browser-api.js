@@ -18,12 +18,12 @@ async function openPage(){context=await chromium.launchPersistentContext(profile
  assert.equal((await page.evaluate(()=>DurableStore.read('cliente-exemplo'))).pending.filter(r=>r.envelope).length,2);
  // Another tab consumes both provisional numbers while this terminal is offline.
  for(const id of [op(3),op(4)]){state=(await call(route)).state;sale(state,id);await call(route,'POST',payload(state));}
- await context.close();auth=await login();page=await openPage();await page.evaluate(async auth=>{const recovered=await DurableStore.restore({settings:{tenantCode:'cliente-exemplo'},sales:[]},false);state=withDefaults(recovered.state);pendingLocalMemory=true;sessionId=auth.sessionId;authUser=auth.user;currentMode='pdv';apiOnline=true;renderShell();},auth);
+ await context.close();auth=await login();page=await openPage();await page.evaluate(async auth=>{const recovered=await DurableStore.restore({settings:{tenantCode:'cliente-exemplo'},sales:[]},false);state=withDefaults(recovered.state);pendingLocalMemory=true;sessionId=auth.sessionId;authUser=auth.user;currentMode='pdv';apiOnline=true;lastPdvSaleId=state.sales.at(-1).id;renderShell();},auth);
  let dropped=false,conflicts=0;await page.route('**/api/tenant/cliente-exemplo/state',async r=>{if(r.request().method()!=='POST')return r.continue();const response=await r.fetch();if(response.status()===409)conflicts++;if(response.status()===200&&!dropped){dropped=true;return r.abort('failed');}return r.fulfill({response});});
  // Real periodic monitor, health/ping, real state endpoint and real IndexedDB.
  await page.evaluate(()=>ensureSyncMonitor().start());
  await page.waitForFunction(()=>!hasPendingLocalChanges()&&state.sales.length===4,{timeout:35000});
- assert(dropped);assert(conflicts>=2);state=(await call(route)).state;
+ assert(dropped);assert(conflicts>=2);assert.equal(await page.evaluate(()=>state.sales.find(s=>s.id===lastPdvSaleId).operationId),op(2));assert.equal(await page.locator('[data-pdv-next-number]').textContent(),'nº 5');state=(await call(route)).state;
  assert.equal(state.sales.length,4);assert.equal(new Set(state.sales.map(s=>s.operationId)).size,4);assert.equal(new Set(state.sales.map(s=>s.id)).size,4);assert.equal(state.products[0].stock,6);assert.equal(state.cash.reduce((sum,r)=>sum+Number(r.in||0)-Number(r.out||0),0),80);assert.equal(state.stockMovements.filter(r=>r.type==='Venda').length,4);assert.equal(state.fiscalQueue.length,0);assert(state.settings.pdvTerminals.every(t=>t.emissionMode==='receipt'));
  const journal=await page.evaluate(()=>DurableStore.read('cliente-exemplo'));assert.equal(journal.pending.length,0);assert.equal(journal.snapshot.pending,false);assert(journal.base);assert.equal(await page.locator('#pending-sync-status').count(),0);
  const invalid=structuredClone(state);invalid.sales[1].id=invalid.sales[0].id;const rejected=await call(route,'POST',payload(invalid),409);assert.equal(rejected.code,'SALE_IDENTITY_CONFLICT');
