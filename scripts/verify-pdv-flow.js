@@ -311,7 +311,27 @@ downloadText = (name, text) => { globalThis.__printedReceipt = text; };`, contex
   const retry=await test.verifyConflictRetry();
   assert(retry.saved===true&&retry.calls===2&&retry.revision===51,"Conflito nao aguardou a gravacao confirmada.");
   assert(retry.renders===0,"Conciliacao refez a tela e interrompeu o formulario em uso.");
-  console.log("OK - PDV: venda, estoque, combo, cancelamento e conflito conciliado com gravacao aguardada sem refazer o formulario.");
+  const automaticFiscal=await vm.runInContext(`(async()=>{
+    const original={state,api,save,renderShell,validateFiscalDocument,requirePermission,openAuthorizedNfceReceipt,apiOnline,sessionId};
+    let prints=0,calls=0;
+    try{
+      apiOnline=true;sessionId='local-test';requirePermission=()=>true;validateFiscalDocument=()=>[];renderShell=()=>{};
+      state=structuredClone(state);state.fiscalQueue=[{id:99010,model:'NFC-e',saleId:99011,status:'Aguardando transmissao',autoPrintOnAuthorization:true}];
+      save=async()=>{state=structuredClone(state);return true;};
+      api=async()=>{calls++;await Promise.resolve();return {document:{...state.fiscalQueue[0],status:'Autorizada',statusCode:'100',protocol:'1'.repeat(17)}};};
+      openAuthorizedNfceReceipt=async(row,automatic)=>{if(automatic){prints++;row.autoPrintRequestedAt='test';}};
+      await Promise.all([transmitFiscalRecord(99010),transmitFiscalRecord(99010)]);
+      await transmitFiscalRecord(99010);
+      const success={prints,calls,marker:state.fiscalQueue[0].autoPrintRequestedAt};
+      state.fiscalQueue=[{id:99012,model:'NFC-e',saleId:99013,status:'Aguardando transmissao',autoPrintOnAuthorization:true}];
+      api=async()=>{throw Error('Rejeicao de homologacao de teste');};
+      await transmitFiscalRecord(99012);
+      return {...success,rejectedDidNotPrint:prints===success.prints,pending:state.fiscalQueue[0].status};
+    }finally{({state,api,save,renderShell,validateFiscalDocument,requirePermission,openAuthorizedNfceReceipt,apiOnline,sessionId}=original);}
+  })()`,context);
+  assert(automaticFiscal.prints===1&&automaticFiscal.calls===1&&automaticFiscal.marker,'Autorizacao nao imprimiu uma unica vez apos conciliacao.');
+  assert(automaticFiscal.rejectedDidNotPrint&&automaticFiscal.pending==='Falha no envio real','Rejeicao imprimiu cupom ou perdeu pendencia.');
+  console.log("OK - PDV: venda protegida, conciliacao, impressao fiscal unica apos autorizacao e rejeicao sem impressao.");
 })().catch((error) => {
   console.error(error.message);
   process.exit(1);

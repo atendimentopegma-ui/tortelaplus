@@ -1,0 +1,23 @@
+# Modelo Linux, nao instalado. Ajustar caminhos, usuario e arquivo privado.
+[Unit]
+Description=Tortela Fiscal Relay
+After=network.target
+
+[Service]
+Type=simple
+User=tortela-fiscal
+Group=tortela-fiscal
+WorkingDirectory=/opt/tortela-fiscal
+Environment=TORTELAPLUS_RELAY_CONFIG=/etc/tortela/fiscal-relay.json
+ExecStart=/usr/bin/node /opt/tortela-fiscal/scripts/fiscal-relay-server.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tortela-fiscal-relay
+
+[Install]
+WantedBy=multi-user.target

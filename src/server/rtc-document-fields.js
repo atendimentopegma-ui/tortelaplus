@@ -1,5 +1,11 @@
 const {rtcPolicy}=require('./rtc-policy');
 const escape = value=>String(value??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[c]));
+function returnReferenceMode(settings,row,items=row.items||[]) {
+  if(!rtcPolicy(settings,row).returnItemReference)return 'header';
+  if(!rtcPolicy(settings,row).flexibleReturnReference)return 'item';
+  if(row.returnReferenceMode)return row.returnReferenceMode;
+  return items.some(item=>item.referencedKey || (item.referencedItem!==undefined && item.referencedItem!==''))?'item':'header';
+}
 function documentFieldsErrors(settings,row,items) {
   const errors=[],policy=rtcPolicy(settings,row);
   const purpose=Number(row.purpose || (['return','exchange-return'].includes(row.operationType)?4:1));
@@ -7,15 +13,21 @@ function documentFieldsErrors(settings,row,items) {
   if(row.model==='NFC-e' && purpose!==1)errors.push('NFC-e permite apenas finalidade normal');
   if([5,6].includes(purpose))errors.push('Nota de credito/debito requer emissor especializado; transmissao bloqueada neste emissor de varejo');
   if(row.governmentPurchase)errors.push('Compra governamental requer apuracao e emissor especializado; transmissao bloqueada');
-  if(purpose===4 && policy.returnItemReference){
-    const references=items.map(item=>item.referencedKey || row.referencedKey);
-    if(new Set(references).size>1)errors.push('Devolucao deve referenciar um unico documento');
-    items.forEach((item,index)=>{if(!/^\d{44}$/.test(String(item.referencedKey||row.referencedKey||'')))errors.push(`chave referenciada do item ${index+1}`);if(!Number.isInteger(Number(item.referencedItem))||Number(item.referencedItem)<1||Number(item.referencedItem)>990)errors.push(`numero do item original referenciado do item ${index+1}`);});
-    const ids=items.map(item=>(item.referencedKey||row.referencedKey)+'|'+item.referencedItem);if(new Set(ids).size!==ids.length)errors.push('Item original referenciado em duplicidade');
+  const referenceMode=returnReferenceMode(settings,row,items);
+  if(purpose===4 && !['item','header'].includes(referenceMode))errors.push('Modo de referencia da devolucao invalido');
+  if(purpose===4 && referenceMode==='header'){
+    if(!/^\d{44}$/.test(String(row.referencedKey||'')))errors.push('chave da nota original obrigatoria para devolucao');
+    if(policy.flexibleReturnReference && items.some(item=>item.referencedKey || (item.referencedItem!==undefined && item.referencedItem!=='')))errors.push('Devolucao deve referenciar no cabecalho ou nos itens, nunca nos dois');
   }
-  if(purpose===4&&!policy.returnItemReference&&!/^\d{44}$/.test(String(row.referencedKey||'')))errors.push('chave da nota original obrigatoria para devolucao');
+  if(purpose===4 && referenceMode==='item'){
+    const references=items.map(item=>item.referencedKey || row.referencedKey);
+    if(!policy.flexibleReturnReference && new Set(references).size>1)errors.push('Devolucao deve referenciar um unico documento');
+    if(policy.flexibleReturnReference && new Set(references.filter(k=>/^\d{44}$/.test(String(k))).map(k=>String(k).slice(6,14))).size>1)errors.push('Emitente das notas referenciadas deve ter a mesma base CNPJ');
+    items.forEach((item,index)=>{if(!/^\d{44}$/.test(String(item.referencedKey||row.referencedKey||'')))errors.push(`chave referenciada do item ${index+1}`);const supplied=item.referencedItem!==undefined && item.referencedItem!==null && item.referencedItem!=='';if((!policy.flexibleReturnReference || supplied)&&(!Number.isInteger(Number(item.referencedItem))||Number(item.referencedItem)<1||Number(item.referencedItem)>990))errors.push(`numero do item original referenciado do item ${index+1}`);});
+    const ids=items.filter(item=>item.referencedItem!==undefined && item.referencedItem!==null && item.referencedItem!=='').map(item=>(item.referencedKey||row.referencedKey)+'|'+item.referencedItem);if(new Set(ids).size!==ids.length)errors.push('Item original referenciado em duplicidade');
+  }
   if(row.paymentLinks?.length){
-    if(!policy.splitPaymentAllowed)errors.push('Vinculacao split payment em producao aguarda vigencia; nao usar em 2026');
+    if(!policy.splitPaymentAllowed)errors.push('Vinculacao split payment bloqueada em producao ate divulgacao e validacao do cronograma efetivo; disponibilidade do schema em 14/12/2026 nao significa ativacao legal');
     if(row.paymentLinks.length>99)errors.push('No maximo 99 pagamentos vinculados');
     const ids=new Set();
     row.paymentLinks.forEach((p,index)=>{
@@ -30,8 +42,9 @@ function documentFieldsErrors(settings,row,items) {
   return errors;
 }
 function itemReferenceXml(settings,row,item){
-  if(!rtcPolicy(settings,row).returnItemReference || !(Number(row.purpose)===4||['return','exchange-return'].includes(row.operationType)))return '';
-  return `<DFeReferenciado><chaveAcesso>${escape(item.referencedKey||row.referencedKey)}</chaveAcesso><nItem>${Number(item.referencedItem)}</nItem></DFeReferenciado>`;
+  if(returnReferenceMode(settings,row)!=='item' || !(Number(row.purpose)===4||['return','exchange-return'].includes(row.operationType)))return '';
+  const supplied=item.referencedItem!==undefined && item.referencedItem!==null && item.referencedItem!=='';
+  return `<DFeReferenciado><chaveAcesso>${escape(item.referencedKey||row.referencedKey)}</chaveAcesso>${supplied?`<nItem>${Number(item.referencedItem)}</nItem>`:''}</DFeReferenciado>`;
 }
 function paymentLinksXml(row){return row.paymentLinks?.length?`<gPgtoVinc>${row.paymentLinks.map((p,index)=>`<gPgto nPag="${index+1}" idTransacao="${escape(p.idTransacao)}"><tpMeioPgto>${escape(p.tpMeioPgto)}</tpMeioPgto><CNPJReceb>${escape(p.CNPJReceb)}</CNPJReceb><CNPJBasePSP>${escape(p.CNPJBasePSP)}</CNPJBasePSP></gPgto>`).join('')}</gPgtoVinc>`:'';}
 function paymentEventXml(settings,row,event){
@@ -43,4 +56,4 @@ function paymentEventXml(settings,row,event){
   const id='ID110300'+row.key+String(sequence).padStart(2,'0');
   return `<envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><idLote>${Number(event.batch||1)}</idLote><evento versao="1.00"><infEvento Id="${id}"><cOrgao>${org}</cOrgao><tpAmb>${settings.fiscalEnvironment==='Producao'?1:2}</tpAmb><CNPJ>${escape(String(settings.document||'').replace(/\D/g,''))}</CNPJ><chNFe>${row.key}</chNFe><dhEvento>${new Date().toISOString()}</dhEvento><tpEvento>110300</tpEvento><nSeqEvento>${sequence}</nSeqEvento><verEvento>1.00</verEvento><detEvento versao="1.00"><descEvento>Vinculação Pagamento</descEvento><cOrgaoAutor>${org}</cOrgaoAutor><tpAutor>1</tpAutor><verAplic>TortelaPlus-RTC</verAplic><nProt>${row.protocol}</nProt><gPgto idTransacao="${escape(link.idTransacao)}"><tpMeioPgto>${escape(link.tpMeioPgto)}</tpMeioPgto><CNPJReceb>${escape(link.CNPJReceb)}</CNPJReceb><CNPJBasePSP>${escape(link.CNPJBasePSP)}</CNPJBasePSP></gPgto></detEvento></infEvento></evento></envEvento>`;
 }
-module.exports={documentFieldsErrors,itemReferenceXml,paymentLinksXml,paymentEventXml};
+module.exports={documentFieldsErrors,itemReferenceXml,paymentLinksXml,paymentEventXml,returnReferenceMode};

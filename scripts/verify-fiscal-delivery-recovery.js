@@ -1,0 +1,32 @@
+const fs=require('fs'),os=require('os'),path=require('path'),assert=require('assert/strict'),{spawnSync}=require('child_process');
+const {FiscalDeliveryJournal}=require('../src/server/fiscal-delivery-journal');
+if(process.argv[2]==='crash'){
+ const journal=new FiscalDeliveryJournal(process.argv[3]);
+ journal.run('loja|2|key',{xml:'original'}, {send:async()=>{fs.writeFileSync(path.join(process.argv[3],'sefaz-simulada.json'),JSON.stringify({authorized:true}));process.exit(17);},query:async()=>{throw Error('Nao deveria consultar na primeira tentativa');}});
+}else (async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'tortela-fiscal-recovery-'));let journal=new FiscalDeliveryJournal(directory),sends=0,queries=0;
+ const authorized={document:{status:'Autorizada',protocol:'13526000029290816'}},input={xml:'original'},tests=[];
+ await assert.rejects(journal.run('offline',input,{send:async()=>{sends++;throw Error('Conexao caiu');}}),/Conexao caiu/);
+ journal=new FiscalDeliveryJournal(directory);
+ await assert.rejects(journal.run('offline',input,{query:async()=>{queries++;throw Error('SEFAZ indisponivel');},send:async()=>{throw Error('Nunca reenviar sem consulta');}}),/indisponivel/);assert.equal(sends,1);tests.push('queda e reinicio preservam tentativa incerta; consulta indisponivel nao reenvia');
+ const recovered=await journal.run('offline',input,{query:async()=>({authorized:true,result:authorized}),send:async()=>{throw Error('Duplicaria');}});assert.deepEqual(recovered,authorized);tests.push('autorizacao com resposta perdida recuperada sem segundo envio');
+ await journal.run('offline',input,{send:async()=>{throw Error('Cache perdido');}});tests.push('autorizacao persistida devolvida apos repeticao');
+ await assert.rejects(journal.run('offline',{xml:'alterado'},{}),/alterado/);tests.push('alteracao de documento apos tentativa bloqueada');
+ await assert.rejects(journal.run('nao-recebido',input,{send:async()=>{throw Error('timeout');}}));
+ const resent=await journal.run('nao-recebido',input,{query:async()=>({notFound:true}),send:async old=>{assert.equal(old.xml,'original');return authorized;}});assert.deepEqual(resent,authorized);tests.push('217 permite retomar exatamente o mesmo XML');
+ await assert.rejects(journal.run('pendente',input,{send:async()=>{throw Error('timeout');}}));
+ await assert.rejects(journal.run('pendente',input,{query:async()=>({notFound:false}),send:async()=>{throw Error('Reenvio inseguro');}}),/incerto/);tests.push('consulta pendente nao e tratada como nota inexistente');
+ let parallel=0;await Promise.all(Array.from({length:12},()=>journal.run('concorrente',input,{send:async()=>{parallel++;return authorized;}})));assert.equal(parallel,1);tests.push('12 requisicoes simultaneas fazem um unico envio');
+ const child=spawnSync(process.execPath,[__filename,'crash',directory]);assert.equal(child.status,17);
+ journal=new FiscalDeliveryJournal(directory);let repeated=0;
+ await journal.run('loja|2|key',input,{query:async()=>{assert(JSON.parse(fs.readFileSync(path.join(directory,'sefaz-simulada.json'))).authorized);return {authorized:true,result:authorized};},send:async()=>{repeated++;return authorized;}});assert.equal(repeated,0);tests.push('processo encerrado apos autorizacao: novo processo consulta e recupera sem reenviar');
+ await assert.rejects(new FiscalDeliveryJournal(path.join(directory,'invalid')).run('x',input,{send:async()=>{throw Error('Certificado expirado');}}),/Certificado expirado/);tests.push('erro do motor nao cria autorizacao ficticia');
+ const preserve=require('../src/server/fiscal-state-preservation').preserveFiscalAuthorizations;
+ const original={id:7,model:'NFC-e',status:'Autorizada',xml:'XML protocolado',protocol:'123456789012345',total:0.1};
+ assert.equal(preserve([original],[{...original,status:'Falha no envio real',xml:''}])[0].status,'Autorizada');
+ assert.equal(preserve([original],[])[0].xml,original.xml);
+ assert.equal(preserve([original],[{...original,total:99,autoPrintRequestedAt:'agora'}])[0].total,0.1);
+ assert.equal(preserve([{...original,status:'Cancelada'}],[original])[0].status,'Cancelada');
+ tests.push('sincronizacao atrasada nao apaga nem rebaixa autorizacao/cancelamento nem altera valor autorizado');
+ const report={ok:true,simulated:true,realSefazTransmissions:0,tests,directory};fs.mkdirSync(path.join(__dirname,'../data-local'),{recursive:true});fs.writeFileSync(path.join(__dirname,'../data-local/fiscal-failure-recovery-result.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,0 +1,6 @@
+# Keep the official XML schema bytes identical to the downloaded release hashes.
+/runtime/fiscal/Schemas/DFeTiposBasicos_v1.00.xsd -text
+/runtime/fiscal/Schemas/leiauteNFe_v4.00.xsd -text
+/runtime/fiscal/Schemas/nfe_v4.00.xsd -text
+/runtime/fiscal/Schemas/tiposBasico_v4.00.xsd -text
+/runtime/fiscal/Schemas/xmldsig-core-schema_v1.01.xsd -text

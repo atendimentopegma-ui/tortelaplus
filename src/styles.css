@@ -7508,3 +7508,20 @@ input:focus,select:focus,textarea:focus { border-color:#0284c7; outline-color:#0
   .stock-movement-table th:last-child { width: 29%; }
   .stock-movement-table th, .stock-movement-table td { padding: 5px; }
 }
+/* Printing choices stay inside the cashier options, outside the selling surface. */
+.pdv-print-mode-shortcut{padding:0 0 16px}.pdv-print-mode-shortcut .btn{width:100%}
+.pdv-print-mode-dialog{width:min(660px,94vw);max-height:94dvh;overflow:auto;border:1px solid #dce6f1;border-radius:20px;padding:18px;color:#123052;background:#fff;box-shadow:0 20px 70px #09213c40}
+.pdv-print-mode-dialog::backdrop{background:#08213d99}
+.pdv-print-mode-dialog header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.pdv-print-mode-dialog h2{margin:6px 0;font-size:23px}.pdv-print-mode-dialog header p{margin:0;color:#566e88;font-size:13px}
+.pdv-print-mode-dialog small{font-weight:700;color:#637a93;letter-spacing:.07em}
+.pdv-print-mode-dialog .print-mode-intro{font-size:14px;line-height:1.4;margin:14px 0 10px}
+.pdv-print-mode-dialog .print-mode-current{background:#fff7cc;border-radius:12px;padding:12px 16px}
+.pdv-print-mode-dialog fieldset{border:0;padding:0;margin:12px 0 8px}.pdv-print-mode-dialog legend{font-weight:700;margin-bottom:6px}
+.pdv-print-mode-dialog .print-mode-card{display:flex;align-items:flex-start;gap:14px;padding:14px;border:2px solid #dce6f1;border-radius:14px;margin:8px 0;cursor:pointer;background:#f8fbff;font-size:14px}
+.pdv-print-mode-dialog .print-mode-card:has(input:checked){border-color:#007bc3;background:#eef8ff;box-shadow:0 0 0 2px #007bc312}
+.pdv-print-mode-dialog input[type=radio]{width:22px;height:22px;min-width:22px;margin:1px 0;accent-color:#007bc3}
+.pdv-print-mode-dialog .print-mode-card strong{display:block;font-size:18px;margin-bottom:6px}.pdv-print-mode-dialog .print-mode-card span span{display:block;font-weight:400;line-height:1.45;color:#536b84}
+.pdv-print-mode-dialog .print-mode-note{font-size:12px;line-height:1.4;color:#536b84}.pdv-print-mode-dialog [data-status]{line-height:1.4;color:#885000}.pdv-print-mode-dialog [data-status]:empty{display:none}
+.pdv-print-mode-dialog footer{display:flex;justify-content:flex-end;gap:12px;padding:12px 0 0;position:sticky;bottom:-18px;background:white}.pdv-print-mode-dialog .btn{white-space:normal}
+@media(max-width:520px){.pdv-print-mode-dialog{padding:18px}.pdv-print-mode-dialog header{flex-direction:column}.pdv-print-mode-dialog footer .btn{flex:1}}

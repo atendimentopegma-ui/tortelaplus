@@ -1,5 +1,5 @@
 // No production credentials or database: isolated HTTP server and synthetic tenant files.
-const fs=require('fs'),os=require('os'),path=require('path'),net=require('net'),crypto=require('crypto'),assert=require('assert/strict'),{spawn}=require('child_process');
+const fs=require('fs'),os=require('os'),path=require('path'),net=require('net'),crypto=require('crypto'),assert=require('assert/strict'),{spawn,spawnSync}=require('child_process');
 const root=path.resolve(__dirname,'..'),profiles=require('../src/company-profile');
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tortela-company-api-'));require('./fixtures/seed-operational-state')(dir);
@@ -48,7 +48,9 @@ const root=path.resolve(__dirname,'..'),profiles=require('../src/company-profile
   const connection=await api(fiscalPath+'/connection',admin,{});assert.equal(connection.connected,false);assert.deepEqual(read(tenantFile).fiscalQueue,beforeFiscal.fiscalQueue);
   const retained=await api(fiscalPath,admin,{revision:fiscalSaved.revision,config:fiscalSaved.config,secrets:{certificatePassword:'',csc:'',acbrApiToken:''}});assert(retained.configured.csc);assert.equal(hash(otherFile),otherBeforeFiscal);
   assert(!fs.readFileSync(path.join(dir,'storage/cliente-exemplo/secrets/fiscal-vault.json'),'utf8').includes('SyntheticCscOnly'));
-  const filePayload={fileName:'synthetic-only.pfx',content:Buffer.from([0x30,7,2,1,3,0x30,2,5,0]).toString('base64')};
+  const generatedPfx=path.join(dir,'synthetic-only.pfx'),python=process.env.TORTELAPLUS_TEST_PYTHON||path.join(process.env.USERPROFILE,'.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe');
+  const generated=spawnSync(python,[path.join(root,'scripts/create-test-a1.py'),generatedPfx],{encoding:'utf8',windowsHide:true});assert.equal(generated.status,0,generated.stderr);
+  const filePayload={fileName:'synthetic-only.pfx',content:fs.readFileSync(generatedPfx).toString('base64')};
   const beforeUpload=await api(fiscalPath,admin),existingOther=hash(otherFile);
   const withFile=await api(fiscalPath,admin,{revision:beforeUpload.revision,config:beforeUpload.config,certificateFile:filePayload});assert.match(withFile.config.certificateName,/^vault-a1:[a-f0-9]{64}$/);assert.equal(withFile.certificateFile,'synthetic-only.pfx');assert(!JSON.stringify(withFile).includes(filePayload.content));assert.equal(hash(otherFile),existingOther);
   const vault=JSON.parse(fs.readFileSync(path.join(dir,'storage/cliente-exemplo/secrets/fiscal-vault.json'),'utf8'));const decipher=crypto.createDecipheriv('aes-256-gcm',crypto.createHash('sha256').update(env.TORTELAPLUS_SECRET_KEY).digest(),Buffer.from(vault.iv,'base64'));decipher.setAuthTag(Buffer.from(vault.tag,'base64'));const unsealed=JSON.parse(Buffer.concat([decipher.update(Buffer.from(vault.data,'base64')),decipher.final()]));assert.equal(unsealed.certificateA1.content,filePayload.content);assert.equal(unsealed.csc,'SyntheticCscOnly');

@@ -1,10 +1,10 @@
 {
-  "version": "IT-2025.002-v1.70-2026-10-01",
-  "publishedAt": "2026-10-01",
-  "retrievedAt": "2026-10-19",
+  "version": "IT-2025.002-v1.71-2026-10-30",
+  "publishedAt": "2026-10-30",
+  "retrievedAt": "2026-11-28",
   "source": "https://dfe-portal.svrs.rs.gov.br/Nfe/Documentos",
-  "sourceFile": "IT 2025.002 v.1.70 - cClassTrib.xlsx",
-  "sourceSha256": "41260d98e9443bcacfa64fddd520f8add8e5a2780cc620f171790c0e1ca1cfb3",
+  "sourceFile": "Tabela IT 2025.002 v.1.71 - cClassTrib.xlsx",
+  "sourceSha256": "d104ce4df4d2fd8ea6329ce794d8d8ce03855f3adc1692b99f5446d87c4c71f8",
   "cstIndicators": [
     {
       "cst": "000",
@@ -2188,14 +2188,14 @@
     {
       "code": "410003",
       "cst": "410",
-      "description": "Doações sem contraprestação em benefício do doador",
+      "description": "Doações e amostras grátis sem contraprestação em benefício do doador",
       "models": [
         "NF-e",
         "NFC-e"
       ],
       "validFrom": "2026-01-01",
       "validTo": "",
-      "updatedAt": "2026-10-01",
+      "updatedAt": "2026-10-08",
       "ibsReduction": 0.0,
       "cbsReduction": 0.0,
       "nfseAllowed": true,
@@ -2740,14 +2740,14 @@
     {
       "code": "410026",
       "cst": "410",
-      "description": "Doação com anulação de crédito",
+      "description": "Doação e amostras grátis com anulação de crédito",
       "models": [
         "NF-e",
         "NFC-e"
       ],
       "validFrom": "2026-01-01",
       "validTo": "",
-      "updatedAt": "2026-10-01",
+      "updatedAt": "2026-10-08",
       "ibsReduction": 0.0,
       "cbsReduction": 0.0,
       "nfseAllowed": true,
@@ -3026,7 +3026,7 @@
       ],
       "validFrom": "2026-01-01",
       "validTo": "",
-      "updatedAt": "2026-10-01",
+      "updatedAt": "2026-10-08",
       "ibsReduction": 0.0,
       "cbsReduction": 0.0,
       "nfseAllowed": true,

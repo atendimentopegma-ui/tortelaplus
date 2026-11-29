@@ -267,6 +267,7 @@ let currentFiscalTab = "fila";
 let currentStockTab = "producao";
 let currentSettingsTab = "geral";
 let reportPeriod = { from: `${today().slice(0, 7)}-01`, to: today() };
+let reportPaymentFilters = {method:'',terminal:''};
 let saleItems = [];
 let saleClubCpf = "";
 let pdvSelectedCustomer = null;
@@ -782,6 +783,39 @@ async function refreshPdvEmission() {
     state.settings.pdvTerminals = result.terminals;
   }
   return currentPdvTerminal();
+}
+
+function openPdvPrintMode() {
+  document.getElementById('pdv-print-mode-dialog')?.remove();
+  const terminal=currentPdvTerminal(),dialog=document.createElement('dialog');
+  const environment=state.settings.fiscalEnvironment==='Producao'?'Produção':'Homologação (testes)';
+  dialog.id='pdv-print-mode-dialog';dialog.className='pdv-print-mode-dialog';dialog.setAttribute('aria-labelledby','pdv-print-mode-title');
+  dialog.innerHTML=`<header><div><small>CONFIGURAÇÃO DESTE CAIXA</small><h2 id="pdv-print-mode-title">Tipo de impressão</h2><p>${escapeHtml(terminal.name)} · Ambiente fiscal: ${escapeHtml(environment)}</p></div><button class="btn" type="button" data-close>Voltar ao PDV</button></header>
+    <p class="print-mode-intro">Escolha o documento das próximas vendas finalizadas neste caixa. Esta opção define a emissão e a impressão.</p>
+    <p class="print-mode-current">Modo atual: <strong>${terminal.emissionMode==='receipt'?'Recibo simples':'Cupom fiscal (NFC-e)'}</strong></p>
+    <form><fieldset><legend>Qual documento deseja emitir?</legend>
+      <label class="print-mode-card"><input type="radio" name="emissionMode" value="receipt" ${terminal.emissionMode==='receipt'?'checked':''}><span><strong>Recibo simples</strong><span>Imprime o comprovante da venda. É um documento não fiscal.</span></span></label>
+      <label class="print-mode-card"><input type="radio" name="emissionMode" value="nfce" ${terminal.emissionMode==='nfce'?'checked':''}><span><strong>Cupom fiscal (NFC-e)</strong><span>Envia a nota à SEFAZ e solicita a impressão automaticamente após a autorização.</span></span></label>
+    </fieldset><p class="print-mode-note">Para NFC-e, o certificado, o CSC e o agente fiscal precisam estar configurados. O ambiente fiscal permanece ${escapeHtml(environment)}.</p>
+    <p role="status" aria-live="polite" data-status></p><footer><button class="btn" type="button" data-close>Cancelar</button><button class="btn primary" type="submit">Salvar tipo de impressão</button></footer></form>`;
+  dialog.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>dialog.close());
+  dialog.addEventListener('close',()=>{dialog.remove();byId('toggle-pdv-options')?.focus();});
+  dialog.querySelector('form').onsubmit=async event=>{
+    event.preventDefault();const status=dialog.querySelector('[data-status]'),button=dialog.querySelector('[type=submit]');
+    if(!navigator.onLine||!apiOnline||!sessionId){status.textContent='Conecte este caixa ao servidor para salvar o tipo de impressão.';return;}
+    const emissionMode=dialog.querySelector('[name=emissionMode]:checked')?.value;
+    if(!['receipt','nfce'].includes(emissionMode))return;
+    if(emissionMode===terminal.emissionMode){status.textContent='Este já é o modo selecionado para o caixa.';return;}
+    button.disabled=true;status.textContent='Salvando configuração deste caixa…';
+    try{
+      const registered=(state.settings.pdvTerminals||[]).find(row=>row.id===terminal.id);
+      const result=await api(`/api/tenant/${state.settings.tenantCode}/pdv-terminals`,{method:'POST',body:JSON.stringify({terminalId:terminal.id,name:registered?.name||terminal.name,emissionMode})});
+      state.settings.pdvTerminals=result.terminals;
+      pdvCompletionMessage=`Tipo de impressão salvo neste caixa: ${emissionMode==='receipt'?'Recibo simples':'Cupom fiscal (NFC-e)'}.`;
+      dialog.close();renderShell();
+    }catch(error){status.textContent=error.message||'Não foi possível salvar. O modo anterior foi mantido.';button.disabled=false;}
+  };
+  document.body.appendChild(dialog);dialog.showModal();
 }
 
 async function startSession(tenantCode, user, password) {
@@ -1982,6 +2016,11 @@ function productTab() {
         <div class="grid four">
           <div class="field"><label>cClassTrib</label><input id="product-class-trib" value="${escapeAttr(reform.classTrib || pendingProductDraft.ibsClass || "000001")}" /></div>
           <div class="field"><label>CST CBS/IBS</label><input id="product-reform-cst" value="${escapeAttr(reform.cst || "")}" /></div>
+          <div class="field"><label>Atividade do Simples Nacional</label><select id="product-sn-activity"><option value="">Não configurada</option>${[['01','Revenda de mercadorias'],['02','Demais bens sem ICMS'],['03','Industrialização incentivada ZFM'],['04','Industrialização ZFM sem ICMS'],['90','Operação não tributável']].map(([code,label])=>`<option value="${code}" ${reform.snActivity===code?'selected':''}>${code} — ${label}</option>`).join('')}</select></div>
+          <div class="field"><label>IBS efetivo do Simples %</label><input id="product-sn-ibs-rate" type="number" min="0" max="100" step="0.0001" value="${escapeAttr(reform.snIbsRate??'')}" /></div>
+          <div class="field"><label>CBS efetiva do Simples %</label><input id="product-sn-cbs-rate" type="number" min="0" max="100" step="0.0001" value="${escapeAttr(reform.snCbsRate??'')}" /></div>
+          <div class="field"><label>Competência das alíquotas efetivas</label><input id="product-sn-rate-period" type="month" value="${escapeAttr(reform.snRatePeriod||'')}" /></div>
+          <p>As alíquotas efetivas do Simples devem ser confirmadas pela contabilidade para a competência. Campos vazios ficam pendentes; não serão tratados como zero. Esses dados são distintos das alíquotas do regime regular IBS/CBS.</p>
           <div class="field"><label>Ano de vigência da CBS</label><input id="product-cbs-rate-year" type="number" min="2026" max="2099" value="${Number(reform.rateYear || 2026)}" /></div>
           <div class="field"><label>CBS %</label><input id="product-cbs-rate" type="number" step="0.0001" value="${Number(reform.cbsRate || 0)}" /></div>
           <div class="field"><label>IBS UF %</label><input id="product-ibs-uf-rate" type="number" step="0.0001" value="${Number(reform.ibsUfRate || 0)}" /></div>
@@ -3005,7 +3044,7 @@ function renderFiscal() {
         <p>${window.TortelaFiscalRegimes.profile(state.settings).federalSimple ? "Simples Nacional/MEI: a política de informação considera regime e ano; a ativação de cada rejeição da SEFAZ é controlada separadamente pela nota técnica. Em 2026, este emissor permite informar IBS/CBS quando aplicável sem confundir a obrigação legal com uma rejeição futura." : "Regime regular: conferir IBS estadual, IBS municipal e CBS conforme o ano da emissão e a classificação do produto."}</p>
         <p>Produtos ativos com NCM ausente ou zerado: <strong>${state.products.filter(p => p.active !== false && (!/^\d{8}$/.test(String(p.ncm || "")) || /^0+$/.test(String(p.ncm || "")))).length}</strong>. A emissão fiscal desses produtos fica bloqueada até a correção.</p>
         <p>Produtos ativos com classificação IBS/CBS incompleta: <strong>${state.products.filter(p => p.active !== false && (!/^\d{3}$/.test(String(p.reform?.cst || p.ibsCbsCst || "")) || !/^\d{6}$/.test(String(p.reform?.classTrib || p.ibsClass || "")))).length}</strong>. Confirme o enquadramento com o responsável fiscal antes da vigência aplicável.</p>
-        <p>Tabela de classificações: ${escapeHtml(state.reformTaxTables?.version || "Não informada")}. A emissão real também exige certificado, CSC e credenciamento na SEFAZ. NT 2025.002 v1.52: novas referências por item e preços líquidos seguem as datas do ambiente (homologação 26/10/2026; produção 16/11/2026).</p>
+        <p>Tabela de classificações: ${escapeHtml(state.reformTaxTables?.version || "Não informada")}. A emissão real também exige certificado, CSC e credenciamento na SEFAZ. Devoluções: revisão NT 2025.002 v1.53 em produção desde 16/11/2026. Novos esquemas de preços líquidos e pagamentos: produção em 14/12/2026. O split payment depende de ativação oficial posterior. Cadastros incompletos devem ser revisados com a contabilidade.</p>
       </div>
 
       <div class="desktop-context-strip fiscal-context-strip">
@@ -3122,26 +3161,27 @@ async function runCreditEvent(send){
 }
 
 function renderRtcDocumentFields() {
-  return `<div class="card"><h3>Reforma tributária - documento</h3><p>NT 2025.002 v1.52 e NT 2026.008. A data e o ambiente controlam os campos ativos. Notas escriturais e solicitações de crédito possuem formulários próprios abaixo.</p><div class="grid four">
+  return `<div class="card"><h3>Reforma tributária - documento</h3><p>Devoluções conforme NT 2025.002 v1.53. Novos esquemas de preços líquidos e pagamentos: produção em 14/12/2026. O split payment permanece bloqueado em produção até validar seu cronograma efetivo. A data e o ambiente controlam os campos ativos. Notas escriturais e solicitações de crédito possuem formulários próprios abaixo.</p><div class="grid four">
     <div class="field"><label>Finalidade</label><select id="rtc-purpose"><option value="1">Venda normal</option><option value="4">Devolução NF-e</option></select></div>
     <div class="field"><label>Preços líquidos NT 2026.008</label><select id="rtc-net-prices"><option value="false">Não incluir campos opcionais</option><option value="true">Incluir (exige esquema oficial compatível)</option></select></div><div class="field"><label>IBS/CBS</label><select id="rtc-include"><option value="auto">Conforme regime e vigência</option><option value="true">Informar grupo IBS/CBS</option></select></div>
     <div class="field"><label>Chave da nota original (devolução)</label><input id="rtc-original-key" maxlength="44" /></div>
-    <div class="field"><label>CFOP de entrada da devolução</label><input id="rtc-return-cfop" maxlength="4" /></div><div class="field"><label>Itens originais, na ordem dos itens devolvidos</label><input id="rtc-original-items" placeholder="Ex.: 1, 3" /></div>
+    <div class="field"><label>Referência da devolução</label><select id="rtc-return-reference-mode"><option value="header">Uma nota original no cabeçalho</option><option value="item">Nota original por item</option></select></div><div class="field"><label>CFOP de entrada da devolução</label><input id="rtc-return-cfop" maxlength="4" /></div><div class="field"><label>Itens originais (opcional na revisão v1.53)</label><input id="rtc-original-items" placeholder="Somente por item. Ex.: 1, 3" /></div>
     <div class="field"><label>ID da transação vinculada (opcional)</label><input id="rtc-payment-id" maxlength="35" /></div>
     <div class="field"><label>Meio de pagamento do vínculo</label><select id="rtc-payment-method"><option value="17">PIX</option><option value="18">TED</option><option value="20">PIX chave/estático</option><option value="23">PIX automático</option><option value="24">TEF/booktransfer</option><option value="15">Boleto</option></select></div>
     <div class="field"><label>CNPJ do recebedor</label><input id="rtc-payment-receiver" maxlength="14" /></div>
     <div class="field"><label>CNPJ base do prestador de pagamento (8 dígitos)</label><input id="rtc-payment-psp" maxlength="8" /></div>
     <div class="field"><label>Devolver IPI da nota original</label><select id="rtc-ipi-return"><option value="false">Não</option><option value="true">Sim</option></select></div>
     <div class="field"><label>Quantidades originais por item (separador ;)</label><input id="rtc-ipi-original-qty" /></div><div class="field"><label>IPI total original por item (separador ; e decimal com ponto)</label><input id="rtc-ipi-original-values" /></div><div class="field"><label>Preço dos itens devolvidos</label><select id="rtc-ipi-price-mode"><option value="">Selecione quando devolver IPI</option><option value="included">Já contém o IPI original</option><option value="added">IPI será somado ao valor dos produtos</option></select></div>
-    </div><p>vItem e totais são calculados e conferidos pelo servidor. Preços líquidos e split payment dependem também da atualização dos esquemas oficiais do agente fiscal. Vínculo de pagamento não é comprovante de liquidação e não será enviado em produção em 2026.</p></div>${renderSpecialFiscalFlows()}`;
+    </div><p>vItem e totais são calculados e conferidos pelo servidor. Preços líquidos e vinculação de pagamentos dependem também dos esquemas oficiais do agente fiscal. O vínculo identifica a transação; não comprova liquidação nem executa recolhimento automático de tributos.</p></div>${renderSpecialFiscalFlows()}`;
 }
 function readRtcDocumentFields(items) {
   const purpose=Number(byId("rtc-purpose")?.value||1),key=digits(byId("rtc-original-key")?.value||"");
-  const map=String(byId("rtc-original-items")?.value||"").split(",").map(v=>Number(v.trim()));
+  const map=String(byId("rtc-original-items")?.value||"").split(",").map(v=>v.trim()?Number(v.trim()):undefined);
+  const returnReferenceMode=byId('rtc-return-reference-mode')?.value||'header';
   const linkId=byId("rtc-payment-id")?.value.trim();
   const returnIpi=byId('rtc-ipi-return')?.value==='true',originalQty=String(byId('rtc-ipi-original-qty')?.value||'').split(';'),originalIpi=String(byId('rtc-ipi-original-values')?.value||'').split(';');
-  return {purpose,useNetPriceFields:byId("rtc-net-prices")?.value==='true',operationType:purpose===4?"return":"sale",includeIbsCbs:byId("rtc-include")?.value==='true',referencedKey:key,
-    items:purpose===4?items.map((item,index)=>({...item,referencedKey:key,referencedItem:map[index],cfop:digits(byId("rtc-return-cfop")?.value),...(returnIpi?{ipi:{enabled:false},ipiRate:0,ipiReturn:{enabled:true,originalQuantity:originalQty[index],originalIpiValue:originalIpi[index],priceMode:byId("rtc-ipi-price-mode").value}}:{})})):items,
+  return {purpose,returnReferenceMode,useNetPriceFields:byId("rtc-net-prices")?.value==='true',operationType:purpose===4?"return":"sale",includeIbsCbs:byId("rtc-include")?.value==='true',referencedKey:key,
+    items:purpose===4?items.map((item,index)=>({...item,referencedKey:returnReferenceMode==='item'?key:undefined,referencedItem:returnReferenceMode==='item'?map[index]:undefined,cfop:digits(byId("rtc-return-cfop")?.value),...(returnIpi?{ipi:{enabled:false},ipiRate:0,ipiReturn:{enabled:true,originalQuantity:originalQty[index],originalIpiValue:originalIpi[index],priceMode:byId("rtc-ipi-price-mode").value}}:{})})):items,
     paymentLinks:linkId?[{idTransacao:linkId,tpMeioPgto:byId("rtc-payment-method").value,CNPJReceb:digits(byId("rtc-payment-receiver").value),CNPJBasePSP:digits(byId("rtc-payment-psp").value)}]:[]};
 }
 async function previewFiscalRecord(row) {
@@ -3220,6 +3260,7 @@ function renderReports() {
     ["Produtos", "Curva ABC, historico, lucratividade, mais vendidos, menos vendidos, estoque minimo, negativo, fiscal, composicao e grade."],
     ["Estoque", "Saldo atual, estoque minimo, sugestao de compra, custo parado e movimentacoes."],
     ["Vendas", "Historico, por cliente, vendedor, PDV, forma de pagamento, CFOP/CSOSN e produtos."],
+    ["Formas de pagamento", "Crédito, débito, PIX, dinheiro e detalhamento por caixa."],
     ["Financeiro", "Contas a receber, contas a pagar, resumo caixa, movimento caixa, balanco, cartao e plano de contas."],
     ["Fiscal", "NF-e, NFC-e, NFS-e, status, XML, protocolos, contingencia, cancelamento e DANFE/DANFSe."],
     ["Compras", "Entradas, fornecedores, documentos, totais, estoque e financeiro gerado."],
@@ -3297,6 +3338,7 @@ function renderReports() {
 }
 
 function reportTitle() {
+  if (currentTab === 'Formas de pagamento') return 'Relatório - Formas de pagamento';
   return ["Produtos", "Estoque", "Vendas", "Financeiro", "Fiscal", "Compras", "Producao", "Caixa", "Ticket Medio", "Operacao", "Rastreabilidade", "Depositos", "Devolucoes", "Conciliacao", "Curva ABC", "Lucratividade", "Clientes", "Mesas e Delivery"].includes(currentTab) ? `Relatorio - ${currentTab}` : "Resumo operacional";
 }
 
@@ -3394,6 +3436,7 @@ function productSalesTotals() {
 }
 
 function reportTable() {
+  if (currentTab === 'Formas de pagamento') return window.PaymentReport.render(state.sales,reportPeriod,reportPaymentFilters);
   const table = (headers, rows) => `
     <div class="table-wrap"><table><thead><tr>${headers.map((item) => `<th>${item}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((item) => `<td>${item}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
   `;
@@ -3916,6 +3959,7 @@ function renderPdv() {
 `}
         <div class="pdv-options" id="pdv-options" aria-hidden="true">
           <div class="pdv-options-head"><h2>Opcoes do caixa</h2><button class="btn" id="close-pdv-options">Fechar</button></div>
+          <div class="pdv-print-mode-shortcut"><button class="btn primary" id="pdv-print-mode">Tipo de impressão · ${terminal.emissionMode === 'receipt' ? 'Recibo simples' : 'Cupom fiscal'}</button></div>
           <div class="pdv-options-grid">
             ${staleRegister ? `<div class="alert danger-alert pdv-all-columns"><strong>Operacao bloqueada:</strong> este caixa foi aberto em ${new Date(register.openedAt).toLocaleString("pt-BR")}. Realize a conferencia e o fechamento antes de iniciar as vendas de hoje.</div>` : ""}
             <div class="field"><label>Cliente</label><input id="sale-customer" readonly value="${escapeAttr(pdvSelectedCustomer?.name || "Consumidor Final")}" /></div>
@@ -4420,16 +4464,19 @@ function bindCurrentModule() {
   if (fiscalPdfBatch) fiscalPdfBatch.addEventListener("click", exportFiscalPdfBatch);
 
   const exportReport = byId("export-report");
+  document.querySelectorAll('[data-pay-report-filter]').forEach(element=>element.addEventListener('change',()=>{reportPaymentFilters[element.dataset.payReportFilter]=element.value;renderShell();}));
   if (exportReport) exportReport.addEventListener("click", exportReportCsv);
   const printReportButton = byId("print-report");
   if (printReportButton) printReportButton.addEventListener("click", printCurrentReport);
   const applyReportPeriod = byId("apply-report-period");
   if (applyReportPeriod) applyReportPeriod.addEventListener("click", () => {
+    if (byId('report-from').value > byId('report-to').value) return alert('A data inicial deve ser anterior à final.');
     reportPeriod = { from: byId("report-from").value, to: byId("report-to").value };
     renderShell();
   });
   const applyReportPeriodFooter = byId("apply-report-period-footer");
   if (applyReportPeriodFooter) applyReportPeriodFooter.addEventListener("click", () => {
+    if (byId('report-from').value > byId('report-to').value) return alert('A data inicial deve ser anterior à final.');
     reportPeriod = { from: byId("report-from").value, to: byId("report-to").value };
     renderShell();
   });
@@ -4561,6 +4608,7 @@ function bindCurrentModule() {
   if (togglePdvOptions) togglePdvOptions.addEventListener("click", () => setPdvOptions(!pdvOptions?.classList.contains("open")));
   const closePdvOptions = byId("close-pdv-options");
   if (closePdvOptions) closePdvOptions.addEventListener("click", () => setPdvOptions(false));
+  byId('pdv-print-mode')?.addEventListener('click',()=>{setPdvOptions(false);openPdvPrintMode();});
   const focusSaleSearch = byId("focus-sale-search");
   if (focusSaleSearch) focusSaleSearch.addEventListener("click", () => { saleSearch?.focus(); showProductSearch(); });
   const focusSaleCustomer = byId("focus-sale-customer");
@@ -5449,6 +5497,10 @@ function captureProductDraft() {
     rtcCredit: readAdvancedFiscal('rtcCredit',pendingProductDraft.reform?.rtcCredit),
     classTrib: byId("product-class-trib")?.value ?? pendingProductDraft.reform?.classTrib ?? pendingProductDraft.ibsClass ?? "000001",
     cst: byId("product-reform-cst")?.value ?? pendingProductDraft.reform?.cst ?? "",
+    snActivity:byId('product-sn-activity')?.value??pendingProductDraft.reform?.snActivity,
+    snIbsRate:byId('product-sn-ibs-rate')?(byId('product-sn-ibs-rate').value===''?null:Number(byId('product-sn-ibs-rate').value)):pendingProductDraft.reform?.snIbsRate,
+    snCbsRate:byId('product-sn-cbs-rate')?(byId('product-sn-cbs-rate').value===''?null:Number(byId('product-sn-cbs-rate').value)):pendingProductDraft.reform?.snCbsRate,
+    snRatePeriod:byId('product-sn-rate-period')?.value??pendingProductDraft.reform?.snRatePeriod,
     rateYear: byId("product-cbs-rate-year")?.value ?? pendingProductDraft.reform?.rateYear,
     cbsRate: byId("product-cbs-rate")?.value ?? pendingProductDraft.reform?.cbsRate ?? 0,
     ibsUfRate: byId("product-ibs-uf-rate")?.value ?? pendingProductDraft.reform?.ibsUfRate ?? 0,
@@ -7281,10 +7333,17 @@ async function createNfseRecord() {
   renderShell();
 }
 
+const fiscalTransmissionsInFlight = new Set();
 async function transmitFiscalRecord(id) {
+  if (fiscalTransmissionsInFlight.has(id)) return;
+  fiscalTransmissionsInFlight.add(id);
+  try { return await transmitFiscalRecordOnce(id); }
+  finally { fiscalTransmissionsInFlight.delete(id); }
+}
+async function transmitFiscalRecordOnce(id) {
   if (!requirePermission("fiscal_transmit")) return;
   const row = state.fiscalQueue.find((item) => item.id === id);
-  if (!row || row.cancelledAt || String(row.status).startsWith("Cancelada")) return;
+  if (!row || row.status === 'Autorizada' || row.cancelledAt || String(row.status).startsWith("Cancelada")) return;
   const missing = validateFiscalDocument(row);
   if (missing.length) {
     alert(`Envio bloqueado. Corrija: ${missing.join(", ")}.`);
@@ -7301,8 +7360,12 @@ async function transmitFiscalRecord(id) {
       row.nextAttemptAt = "";
       row.lastFiscalError = "";
       audit("Documento fiscal transmitido", `${row.model} ${row.key}`);
-      save();
+      await save();
       renderShell();
+      const currentFiscal = state.fiscalQueue.find(item => item.id === id) || row;
+      if (currentFiscal.model === 'NFC-e' && currentFiscal.status === 'Autorizada' && currentFiscal.autoPrintOnAuthorization && !currentFiscal.autoPrintRequestedAt) {
+        await openAuthorizedNfceReceipt(currentFiscal, true);
+      }
       return;
     } catch (error) {
       row.status = "Falha no envio real";
@@ -7313,6 +7376,7 @@ async function transmitFiscalRecord(id) {
   }
   if (!apiOnline || !sessionId) row.status = "Aguardando servidor fiscal";
   row.processedAt = new Date().toISOString();
+  if (row.autoPrintOnAuthorization) pdvCompletionMessage = `Venda ${row.saleId} gravada. NFC-e pendente: ${row.lastFiscalError || row.status}. Não refaça a venda.`;
   row.xml = fiscalXml(row);
   audit("Envio fiscal pendente", `${row.model} ${row.id} - ${row.status}`);
   save();
@@ -7473,10 +7537,51 @@ async function printFiscalRecord(id) {
     Object.assign(row, result.document);
     audit("Impressao fiscal solicitada ao ACBr", `${row.model} ${row.id}`);
     save();
+    if (result.html) return showAuthorizedNfceReceipt(row, result.html, false);
     if (result.pdfUrl) window.open(result.pdfUrl, "_blank");
   } catch (error) {
     alert(`Impressao oficial indisponivel: ${error.message}`);
   }
+}
+
+async function openAuthorizedNfceReceipt(row, automatic = false) {
+  try {
+    const result = await api(`/api/tenant/${state.settings.tenantCode}/fiscal/print`, {method:'POST',body:JSON.stringify({id:row.id})});
+    if (!result.html) {
+      await printFiscalRecord(row.id);
+      return;
+    }
+    showAuthorizedNfceReceipt(row, result.html, automatic);
+    pdvCompletionMessage = `Venda ${row.saleId} concluída. NFC-e ${row.id} autorizada. Cupom aberto${automatic ? ' e impressão solicitada' : ''}.`;
+    if (automatic) {
+      const currentFiscal=state.fiscalQueue.find(item=>item.id===row.id) || row;
+      currentFiscal.autoPrintRequestedAt = new Date().toISOString();
+      await save();
+    }
+  } catch(error) {
+    pdvCompletionMessage = `Venda ${row.saleId} gravada e NFC-e ${row.id} autorizada. Impressão pendente: ${error.message}. Use Reimprimir recibo; não refaça a venda.`;
+    renderShell();
+  }
+}
+
+function showAuthorizedNfceReceipt(row, html, automatic) {
+  document.getElementById('pdv-nfce-print-preview')?.remove();
+  const dialog=document.createElement('dialog');
+  dialog.id='pdv-nfce-print-preview';
+  dialog.setAttribute('aria-label',`NFC-e ${row.id} autorizada`);
+  dialog.style.cssText='width:min(600px,95vw);border:1px solid #dbe5ef;border-radius:16px;padding:16px';
+  dialog.innerHTML=`<header style="display:flex;justify-content:space-between;align-items:center;gap:12px"><strong>NFC-e ${escapeHtml(row.id)} autorizada · ${escapeHtml(money(row.total))}</strong><button class="btn" data-print>Imprimir novamente</button><button class="btn" data-close>Fechar cupom</button></header><p data-status>Documento autorizado pela SEFAZ. ${automatic?'Abrindo impressão automaticamente.':'Pronto para imprimir.'}</p><iframe title="Cupom NFC-e autorizado" style="width:100%;height:65vh;border:0;background:#edf1f5"></iframe>`;
+  const frame=dialog.querySelector('iframe');
+  const print=()=>{
+    try { frame.contentWindow.focus(); frame.contentWindow.print(); frame.dataset.printRequested='true'; dialog.querySelector('[data-status]').textContent='Impressão solicitada ao navegador. A confirmação física depende da impressora configurada.'; }
+    catch(error){dialog.querySelector('[data-status]').textContent='Não foi possível abrir a impressão. Clique em Imprimir novamente.';}
+  };
+  frame.onload=()=>{if(automatic)print();};
+  frame.srcdoc=html;
+  dialog.querySelector('[data-print]').onclick=print;
+  dialog.querySelector('[data-close]').onclick=()=>{dialog.close();dialog.remove();};
+  document.body.appendChild(dialog);
+  dialog.showModal();
 }
 
 function downloadFiscalPdf(id) {
@@ -7578,6 +7683,10 @@ async function markFiscalContingency(id) {
 }
 
 function exportReportCsv() {
+  if (currentTab === 'Formas de pagamento') {
+    const rows=window.PaymentReport.csv(state.sales,{...reportPeriod,...reportPaymentFilters});
+    return downloadText(`tortela-pagamentos-${reportPeriod.from}-${reportPeriod.to}.csv`,'\uFEFF'+rows.map(row=>row.map(value=>csvCell(typeof value==='string'&&/^[=+@-]/.test(value)?"'"+value:value)).join(';')).join('\n'));
+  }
   const definitions = {
     Produtos: [["produto", "tipo", "ncm", "cfop", "cst", "custo", "venda", "composicao"], ...state.products.map((product) => [product.description, product.type, product.ncm, product.cfop, product.cst, product.cost, product.price, product.isBundle ? (product.composition || []).length : 0])],
     Estoque: [["produto", "atual", "minimo", "sugerido", "custo_parado", "situacao"], ...state.products.map((product) => [product.description, product.stock, product.minStock, Math.max(0, Number(product.minStock || 0) - Number(product.stock || 0)), Number(product.stock || 0) * Number(product.cost || 0), product.stock <= product.minStock ? "comprar" : "ok"])],
@@ -7595,8 +7704,9 @@ function exportReportCsv() {
 }
 
 function printCurrentReport() {
-  const report = window.open("", "_blank", "noopener,noreferrer");
+  const report = window.open("", "_blank");
   if (!report) return alert("O navegador bloqueou a janela de impressao.");
+  report.opener = null;
   report.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${reportTitle()}</title><style>body{font-family:Arial,sans-serif;color:#10233f;padding:24px}h1{font-size:22px}small{color:#556987}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #c8d7e8;padding:7px;text-align:left;font-size:12px}th{background:#eaf5ff}@media print{button{display:none}}</style></head><body><h1>${reportTitle()}</h1><small>${state.settings.company} | ${reportPeriod.from} a ${reportPeriod.to}</small>${reportTable()}<script>window.onload=()=>window.print()<\/script></body></html>`);
   report.document.close();
 }
@@ -8219,6 +8329,7 @@ async function finalizePdvSaleRecord() {
     customerDocument: sale.customerDocument,
     saleId: sale.id,
     issuedAt: new Date().toISOString(),
+    autoPrintOnAuthorization: true,
     items: structuredClone(sale.items),
     payments: structuredClone(sale.payments),
     payment: sale.payment,
@@ -8245,7 +8356,7 @@ async function finalizePdvSaleRecord() {
   lastPdvSaleId = savedSale.id;
   if(persisted===false&&lastCouponSyncError){saleItems=saleRollback.items;pendingExchangeCredit=saleRollback.credit;lastPdvSaleId=saleRollback.lastSale;saleClubCpf=sale.customerDocument;pdvSelectedCustomer=identifiedCustomer;authorizedDiscountValue=manualDiscount;alert("Desconto não aplicado. "+lastCouponSyncError+" A venda voltou para edição, sem gravação.");renderShell();return;}
   if(persisted!==false&&!hasPendingLocalChanges())await createConfiguredSaleCharges(savedSale);
-  pdvCompletionMessage = hasPendingLocalChanges() ? `Venda ${savedSale.id} salva neste computador · ${money(total)} · pendente de envio à central. Não refaça a venda.` : `Venda ${savedSale.id} concluída · ${money(total)} · ${terminal.emissionMode === 'receipt' ? 'Recibo não fiscal' : 'NFC-e aguardando transmissão'}. Use Reimprimir recibo para imprimir.`;
+  pdvCompletionMessage = hasPendingLocalChanges() ? `Venda ${savedSale.id} salva neste computador · ${money(total)} · pendente de envio à central. Não refaça a venda.` : `Venda ${savedSale.id} concluída · ${money(total)} · ${terminal.emissionMode === 'receipt' ? 'Recibo não fiscal' : 'NFC-e será emitida e aberta para impressão automaticamente'}.`;
   renderShell();
   if (sale.emissionMode === "receipt") autoPrintNonFiscalReceipt(savedSale);
   if (fiscalRow && persisted !== false && !hasPendingLocalChanges() && navigator.onLine && apiOnline && sessionId) {
@@ -8278,7 +8389,7 @@ async function createConfiguredSaleCharges(sale) {
       audit(`Cobranca ${method.toUpperCase()} pendente`, `Venda PDV ${sale.id}: ${error.message}`);
     }
   }
-  save();
+  await save();
 }
 
 function renderNonFiscalReceipt(sale) {
@@ -8365,6 +8476,7 @@ function printLastPdvSale(saleId = null) {
     return;
   }
   const useFiscal = printMode !== "Recibo simples" && Boolean(fiscal);
+  if (useFiscal) { openAuthorizedNfceReceipt(fiscal, false); return; }
   if (!useFiscal) {
     if (printNonFiscalReceipt(sale)) { audit("Recibo nao fiscal aberto para impressao", `Venda ${sale.id}`); save(); }
     return;

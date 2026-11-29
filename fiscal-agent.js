@@ -18,14 +18,26 @@ const port = Number(envValue("TORTELAPLUS_AGENT_PORT", "PEGMA_AGENT_PORT") || 41
 const token = envValue("TORTELAPLUS_AGENT_TOKEN", "PEGMA_AGENT_TOKEN") || "";
 const runtime = path.resolve(envValue("TORTELAPLUS_AGENT_RUNTIME", "PEGMA_AGENT_RUNTIME") || path.join(root, "runtime", "fiscal"));
 const workDir = path.resolve(envValue("TORTELAPLUS_AGENT_DATA", "PEGMA_AGENT_DATA") || path.join(root, "data", "fiscal-agent"));
-const bridge = path.join(runtime, "Bridge", "ProdutoFiscal.AcbrLibBridge.exe");
+const componentMode = process.env.TORTELAPLUS_AGENT_ENGINE === "components";
+if (componentMode && host !== "127.0.0.1") throw new Error("Motor de testes restrito ao loopback.");
+const storeMode=process.env.TORTELAPLUS_AGENT_STORE_READY==='1';
+const productionEnabled=storeMode&&process.env.TORTELAPLUS_FISCAL_ALLOW_PRODUCTION==='1';
+const bridge = path.join(runtime, "Bridge", componentMode ? (storeMode?'TortelaFiscalStore.exe':"TortelaFiscalLocal.exe") : "ProdutoFiscal.AcbrLibBridge.exe");
 const baseIni = path.join(runtime, "ACBrLib", "ACBrLib.ini");
 const engines = {
   nfe: { dll: path.join(runtime, "ACBrLib", "ACBrNFe64.dll"), process: null, buffer: "", pending: new Map(), sequence: 0, config: "", configHash: "" },
   nfse: { dll: path.join(runtime, "ACBrLib", "ACBrNFSe64.dll"), process: null, buffer: "", pending: new Map(), sequence: 0, config: "", configHash: "" }
 };
+let fiscalQueue = Promise.resolve();
+
+function enqueueFiscal(operation) {
+  const result = fiscalQueue.then(operation);
+  fiscalQueue = result.catch(() => {});
+  return result;
+}
 
 fs.mkdirSync(workDir, { recursive: true });
+const deliveryJournal = new (require('./src/server/fiscal-delivery-journal').FiscalDeliveryJournal)(path.join(workDir,'delivery-journal'));
 
 function safeName(value) {
   return String(value || "cliente").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "cliente";
@@ -61,8 +73,9 @@ function start(engineName) {
   const engine = engines[engineName];
   if (!engine) throw new Error("Motor ACBr invalido.");
   if (engine.process && !engine.process.killed) return engine.process;
-  for (const file of [bridge, engine.dll, baseIni]) if (!fs.existsSync(file)) throw new Error(`Arquivo ACBr ausente: ${file}`);
-  engine.process = spawn(bridge, [engine.dll], { cwd: path.dirname(bridge), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  if (componentMode && engineName !== "nfe") throw new Error("Motor local de componentes suporta somente NF-e/NFC-e.");
+  for (const file of [bridge, ...(componentMode ? [] : [engine.dll]), baseIni]) if (!fs.existsSync(file)) throw new Error(`Arquivo ACBr ausente: ${file}`);
+  engine.process = spawn(bridge, componentMode ? [] : [engine.dll], { cwd: path.dirname(bridge), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   engine.process.stdout.on("data", (chunk) => {
     engine.buffer += chunk.toString("utf8");
     const lines = engine.buffer.split(/\r?\n/);
@@ -80,13 +93,21 @@ function start(engineName) {
       }
     }
   });
-  engine.process.on("exit", () => {
+  const child = engine.process;
+  const stop = (error) => {
+    if (engine.process !== child) return;
     engine.process = null;
     engine.config = "";
     engine.configHash = "";
-    for (const pending of engine.pending.values()) pending.reject(new Error("Bridge ACBr encerrado."));
+    for (const pending of engine.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
     engine.pending.clear();
-  });
+  };
+  child.on("error", stop);
+  child.stdin.on("error", stop);
+  child.on("exit", () => stop(new Error("Bridge ACBr encerrado.")));
   return engine.process;
 }
 
@@ -97,6 +118,7 @@ function command(engineName, method, args = [], timeout = 65000) {
     const id = `${engineName}-${Date.now()}-${++engine.sequence}`;
     const timer = setTimeout(() => {
       engine.pending.delete(id);
+      process.kill();
       reject(new Error(`Tempo esgotado no ACBr: ${method}`));
     }, timeout);
     engine.pending.set(id, { resolve, reject, timer });
@@ -104,7 +126,22 @@ function command(engineName, method, args = [], timeout = 65000) {
   });
 }
 
+async function checkedCommand(engine, method, args, timeout) {
+  const result = await command(engine, method, args, timeout);
+  if (Number(result.code) !== 0) {
+    const detail = await command(engine, "ultimoretorno");
+    throw new Error(detail.response || result.response || `ACBr: ${method} retornou ${result.code}.`);
+  }
+  return result;
+}
+
+async function clearNFe() {
+  await checkedCommand("nfe", "limparlista");
+  await checkedCommand("nfe", "limparlistaeventos");
+}
+
 async function initialize(engineName, tenantCode, fiscalConfig = {}) {
+  if (fiscalConfig.fiscalEnvironment !== "Homologacao" && !(productionEnabled && fiscalConfig.fiscalEnvironment==='Producao')) throw new Error("Este agente local permite somente homologação. Producao exige ativacao explicita do pacote da loja.");
   const engine = engines[engineName];
   const tenantDir = path.join(workDir, safeName(tenantCode));
   fs.mkdirSync(tenantDir, { recursive: true });
@@ -117,8 +154,10 @@ async function initialize(engineName, tenantCode, fiscalConfig = {}) {
   ini = replaceIniValue(ini, "DFe", "UF", fiscalConfig.uf || "");
   const certificatePath=String(fiscalConfig.certificateName||'').startsWith('vault-a1:')?installCertificate(tenantDir,fiscalConfig.certificateA1):fiscalConfig.certificateName||'';
   ini = replaceIniValue(ini, "DFe", "ArquivoPFX", certificatePath);
-  ini = replaceIniValue(ini, "DFe", "Senha", fiscalConfig.certificatePassword || "");
-  ini = replaceIniValue(ini, "NFe", "Ambiente", fiscalConfig.fiscalEnvironment === "Producao" ? "1" : "2");
+  const certificatePassword = fiscalConfig.certificatePassword || "";
+  ini = replaceIniValue(ini, "DFe", "Senha", engineName === "nfe" ? "" : certificatePassword);
+  // The ACBr INI uses enum ordinals. The XML uses tpAmb 1/2.
+  ini = replaceIniValue(ini, "NFe", "Ambiente", fiscalConfig.fiscalEnvironment === "Producao" ? "0" : "1");
   ini = replaceIniValue(ini, "NFe", "IdCSC", fiscalConfig.cscId || "");
   ini = replaceIniValue(ini, "NFe", "CSC", fiscalConfig.csc || "");
   ini = replaceIniValue(ini, "NFe", "PathSalvar", xmlDir);
@@ -134,15 +173,18 @@ async function initialize(engineName, tenantCode, fiscalConfig = {}) {
   ini = replaceIniValue(ini, "DANFE", "ExibeInforAdicProduto", "1");
   ini = replaceIniValue(ini, "DANFE", "QuebraLinhaEmDetalhamentos", "1");
   ini = replaceIniValue(ini, "DANFSE", "PathPDF", pdfDir);
-  fs.writeFileSync(config, ini);
-  const configHash = crypto.createHash("sha256").update(ini).digest("hex");
+  const configHash = crypto.createHash("sha256").update(ini).update("\0").update(certificatePassword).digest("hex");
   if (engine.config !== config || engine.configHash !== configHash) {
     if (engine.process && !engine.process.killed) engine.process.kill();
     engine.process = null;
     engine.config = "";
     engine.configHash = "";
+    fs.writeFileSync(config, ini);
     const result = await command(engineName, "inicializar", [config, ""], 15000);
-    if (Number(result.code) !== 0) throw new Error(result.response || `Falha ao inicializar ACBr ${engineName}.`);
+    if (Number(result.code) !== 0) throw new Error(`Falha ao inicializar ACBr ${engineName} (código ${result.code}).`);
+    if (engineName === "nfe" && certificatePassword) {
+      await checkedCommand("nfe", "configgravarvalor", ["DFe", "Senha", certificatePassword]);
+    }
     engine.config = config;
     engine.configHash = configHash;
   }
@@ -150,28 +192,38 @@ async function initialize(engineName, tenantCode, fiscalConfig = {}) {
 }
 
 function saveContent(tenantDir, filename, content) {
-  const target = path.join(tenantDir, safeName(filename));
+  const extension = path.extname(filename).toLowerCase();
+  const target = path.join(tenantDir, safeName(path.basename(filename, extension)) + ([".xml", ".ini"].includes(extension) ? extension : ""));
   fs.writeFileSync(target, content, "utf8");
   return target;
 }
 
-async function transmit(payload) {
+async function transmitOnce(payload) {
   const document = payload.document || {};
   const engineName = document.model === "NFS-e" ? "nfse" : "nfe";
   const tenantDir = await initialize(engineName, payload.tenantCode, payload.fiscalConfig || {});
+  if (engineName === "nfe") await clearNFe();
   const xmlPath = saveContent(tenantDir, `${document.model || "fiscal"}-${document.id || Date.now()}.xml`, document.xml || "");
-  await command(engineName, "carregarxml", [xmlPath]);
+  await checkedCommand(engineName, "carregarxml", [xmlPath]);
   const response = engineName === "nfse"
     ? await command("nfse", "emitir", ["1", "1", "false"])
     : await (async () => {
-      await command("nfe", "assinar");
-      await command("nfe", "validar");
+      await checkedCommand("nfe", "assinar");
+      await checkedCommand("nfe", "validar");
+      const signed=(await checkedCommand('nfe','obterxml',[0])).response;
+      const signedKey=String(document.xml||'').match(/Id="NFe(\d{44})"/)?.[1];
+      if(!signedKey||!String(signed).includes(signedKey)||!String(signed).includes('<Signature'))throw Error('XML assinado nao confirmado antes do envio.');
+      const signedPath=path.join(tenantDir,'signed-'+signedKey+'.xml');
+      const signedFd=fs.openSync(signedPath,'w',0o600);try{fs.writeFileSync(signedFd,signed);fs.fsyncSync(signedFd);}finally{fs.closeSync(signedFd);}
       return command("nfe", "enviar", ["1", "false", "true", "false"]);
     })();
   const parsed = parseAcbrResponse(response.response);
+  const processedXml = componentMode && engineName === "nfe"
+    ? (await checkedCommand("nfe", "obterxml", [])).response : document.xml;
   return {
     document: {
       ...document,
+      xml: processedXml || document.xml,
       acbrCode: Number(response.code),
       acbrResponse: parsed.raw,
       key: parsed.key || document.key || "",
@@ -184,19 +236,54 @@ async function transmit(payload) {
   };
 }
 
+async function transmit(payload) {
+  const document=payload.document||{};
+  if(document.model==='NFS-e')return transmitOnce(payload);
+  const key=String(document.xml||'').match(/Id="NFe(\d{44})"/)?.[1];
+  if(!key||!['NF-e','NFC-e'].includes(document.model))throw Error('Chave fiscal ausente ou modelo invalido.');
+  const environment=String(document.xml).match(/<tpAmb>([12])<\/tpAmb>/)?.[1];
+  const expectedEnvironment=payload.fiscalConfig?.fiscalEnvironment==='Homologacao'?'2':productionEnabled&&payload.fiscalConfig?.fiscalEnvironment==='Producao'?'1':'';
+  if(!expectedEnvironment||environment!==expectedEnvironment)throw Error('Ambiente XML divergente ou producao bloqueada.');
+  const identity=[safeName(payload.tenantCode),environment,key].join('|');
+  return deliveryJournal.run(identity,{xml:document.xml,key}, {
+    send:()=>transmitOnce(payload),
+    query:async()=>{
+      const directory=await initialize('nfe',payload.tenantCode,payload.fiscalConfig||{});await clearNFe();
+      const signedPath=path.join(directory,'signed-'+key+'.xml');
+      const saved=fs.existsSync(signedPath)?signedPath:saveContent(directory,'reconciliar-'+key+'.xml',document.xml);
+      await checkedCommand('nfe','carregarxml',[saved]);
+      const response=await checkedCommand('nfe','consultar',[key]);const parsed=parseAcbrResponse(response.response);
+      if(['100','150'].includes(parsed.statusCode)){
+        const xml=(await checkedCommand('nfe','obterxml',[])).response;
+        if(!xml.includes('<protNFe')||!xml.includes(key)||!/^\d{15}(\d{2})?$/.test(parsed.protocol||''))throw Error('Consulta autorizada sem XML protocolado. Mantenha pendente para conciliacao.');
+        return {authorized:true,result:{document:{...document,xml,key,protocol:parsed.protocol,statusCode:parsed.statusCode,statusMessage:parsed.statusMessage,status:'Autorizada',retryable:false,acbrResponse:parsed.raw}}};
+      }
+      return {notFound:parsed.statusCode==='217'};
+    }
+  });
+}
+
 async function execute(payload) {
+  if((payload.steps||[]).length===1&&payload.steps[0].method==='certificadometadados'){
+    const config=payload.fiscalConfig||{};
+    if(config.fiscalEnvironment!=='Homologacao'&&!(productionEnabled&&config.fiscalEnvironment==='Producao'))throw Error('Ambiente nao autorizado para o certificado');
+    const metadata=await require('./src/server/a1-metadata').readCertificateMetadata(config.certificateA1,config.certificatePassword||'');
+    return {results:[{code:0,response:JSON.stringify(metadata)}]};
+  }
   if((payload.steps||[]).some(step=>step.file?.content?.includes('<tpEvento>211110</tpEvento>'))){
     const schema=path.join(runtime,'Schemas','e211110_v1.00.xsd');
     if(!fs.existsSync(schema)||!fs.readFileSync(schema,'utf8').includes('gCredPresOper'))throw Error('Atualize o agente fiscal e os esquemas oficiais RTC v1.40 antes de enviar credito presumido');
   }
   const engineName = payload.engine === "nfse" ? "nfse" : "nfe";
   const tenantDir = await initialize(engineName, payload.tenantCode, payload.fiscalConfig || {});
+  if (engineName === "nfe") await clearNFe();
   const results = [];
   const pdfStartedAt = Date.now();
   for (const step of payload.steps || []) {
     const args = [...(step.args || [])];
     if (step.file) args[Number(step.file.argIndex || 0)] = saveContent(tenantDir, step.file.filename, step.file.content);
-    results.push(await command(engineName, step.method, args, Number(step.timeout || 65000)));
+    const run = engineName === "nfe" ? checkedCommand : command;
+    results.push(await run(engineName, step.method, args, Number(step.timeout || 65000)));
   }
   const final = results.at(-1) || {};
   let pdfBase64 = "";
@@ -224,8 +311,8 @@ const server = http.createServer(async (req, res) => {
   if (!authorized(req)) return json(res, 401, { ok: false, error: "Token invalido." });
   try {
     const payload = await body(req);
-    if (req.url === "/fiscal/transmit" && req.method === "POST") return json(res, 200, { ok: true, ...(await transmit(payload)) });
-    if (req.url === "/fiscal/execute" && req.method === "POST") return json(res, 200, { ok: true, ...(await execute(payload)) });
+    if (req.url === "/fiscal/transmit" && req.method === "POST") return json(res, 200, { ok: true, ...(await enqueueFiscal(() => transmit(payload))) });
+    if (req.url === "/fiscal/execute" && req.method === "POST") return json(res, 200, { ok: true, ...(await enqueueFiscal(() => execute(payload))) });
     return json(res, 404, { ok: false, error: "Rota inexistente." });
   } catch (error) {
     return json(res, 503, { ok: false, error: error.message });

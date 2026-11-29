@@ -3,12 +3,13 @@ const domesticIcms=require('./icms-domestic');
 const advancedFiscal=require('./advanced-fiscal');
 const fuelFiscal=require('./fuel-fiscal');
 const rtcSpecial=require('./rtc-special');
+const rtcSimples=require('./rtc-simples');
 const {profile,regimes}=require('../fiscal-regimes');
 const crypto = require("crypto");
 const { DEFAULT_REFORM_TAX_TABLES, validateClassificationPair, validateReformTaxTables } = require("./reform-tax-tables");
 
 const { rtcPolicy, fiscalDate } = require("./rtc-policy");
-const { documentFieldsErrors, itemReferenceXml, paymentLinksXml } = require("./rtc-document-fields");
+const { documentFieldsErrors, itemReferenceXml, paymentLinksXml, returnReferenceMode } = require("./rtc-document-fields");
 
 const UF_CODES = {
   RO: "11", AC: "12", AM: "13", RR: "14", PA: "15", AP: "16", TO: "17",
@@ -141,6 +142,10 @@ function itemRule(state, row, item) {
     cbsRate: reform.cbsRate ?? product.cbsRate,
     cbsFederalRate: reform.cbsRate ?? product.cbsFederalRate ?? product.cbsRate,
     cbsRateYear: reform.rateYear ?? product.cbsRateYear,
+    snActivity: reform.snActivity ?? product.snActivity,
+    snIbsRate: reform.snIbsRate ?? product.snIbsRate,
+    snCbsRate: reform.snCbsRate ?? product.snCbsRate,
+    snRatePeriod: reform.snRatePeriod ?? product.snRatePeriod,
     ibsReductionRate: reform.ibsReduction ?? product.ibsReductionRate,
     cbsReductionRate: reform.cbsReduction ?? product.cbsReductionRate,
     ibsUfDeferral: reform.ibsUfDeferral ?? product.ibsUfDeferral,
@@ -169,7 +174,14 @@ function itemRule(state, row, item) {
       if(!Object.hasOwn(item,field)&&merged[external]!==undefined&&merged[external]!=='')merged[field]=merged[external];
   }
   const indicator=DEFAULT_REFORM_TAX_TABLES.cstIndicators.find(c=>c.cst===merged.ibsCbsCst);
+  if(rtcSimples.plan(state.settings,row,rtcPolicy(state.settings,row)).cbsZero){merged.cbsFederalRate=0;merged.cbsRate=0;}
   merged.reformIndicator=indicator;
+  delete merged.originalTax;
+  const returnPlan=rtcSimples.plan(state.settings,row,rtcPolicy(state.settings,row));
+  if(returnPlan.activityRequired&&(Number(row.purpose)===4||['return','exchange-return'].includes(row.operationType))){
+    merged.originalTax=require('./rtc-return-snapshot').originalTax(state,row,item);
+    if(merged.originalTax.taxXml){merged.ibsCbsCst=merged.originalTax.cst;merged.ibsClass=merged.originalTax.classTrib;merged.cbsClass=merged.originalTax.classTrib;merged.reformIndicator=DEFAULT_REFORM_TAX_TABLES.cstIndicators.find(c=>c.cst===merged.ibsCbsCst);}
+  }
   return merged;
 }
 
@@ -270,6 +282,9 @@ function reformValues(rule, base) {
 }
 
 function ibsCbsXml(rule, values, line) {
+  if(line?.originalTax)return line.originalTax.taxXml;
+  if(line?.simplePlan?.snOnly&&!line.mono)return `<IBSCBS><CST>${rule.ibsCbsCst}</CST><cClassTrib>${rule.ibsClass||rule.cbsClass}</cClassTrib>${rtcSimples.xml(line.simple)}</IBSCBS>`;
+  if(line?.simple)return ibsCbsXml(rule,values,{...line,simple:null}).replace('</IBSCBS>',rtcSimples.xml(line.simple)+'</IBSCBS>');
   if(line?.mono)return `<IBSCBS><CST>${rule.ibsCbsCst}</CST><cClassTrib>${rule.ibsClass||rule.cbsClass}</cClassTrib>${line.mono.xml}</IBSCBS>`;
   if(line?.credit?.xml){
     return ibsCbsXml(rule,values).replace('</IBSCBS>',line.credit.xml+'</IBSCBS>');
@@ -355,6 +370,7 @@ function validateNfeState(state, row) {
   if (!items.length) missing.push("itens da nota");
   items.forEach((item, index) => {
     const rule = itemRule(state, row, item);
+    missing.push(...rtcSimples.errors(settings,row,rule,rtcPolicy(settings,row)).map(error=>`${error} no item ${index+1}`));
     if (profile(settings).icmsSimple && !profile(settings).icmsCodes.includes(String(rule.csosn))) missing.push(`CSOSN especial sem suporte validado no item ${index+1}`);
     if (!profile(settings).icmsSimple && !profile(settings).icmsCodes.includes(String(rule.cst))) missing.push(`CST ICMS especial sem suporte validado no item ${index+1}`);
     if(row.model==='NFC-e'&&((profile(settings).icmsSimple&&!['102','103','300','400','500','900'].includes(String(rule.csosn)))||(!profile(settings).icmsSimple&&!['00','20','40','41','60','61','90'].includes(String(rule.cst)))))missing.push(`CST/CSOSN incompativel com NFC-e no item ${index+1}`);
@@ -376,7 +392,7 @@ function validateNfeState(state, row) {
     if (profile(settings).icmsSimple && digits(rule.csosn).length !== 3) missing.push(`CSOSN do item ${index + 1}`);
     if (!profile(settings).icmsSimple && digits(rule.cst).length !== 2) missing.push(`CST do item ${index + 1}`);
     if (digits(rule.pisCofinsCst).length !== 2) missing.push(`CST PIS/COFINS do item ${index + 1}`);
-    if (reformRequired(state,row)) {
+    if (reformRequired(state,row) && !rule.originalTax) {
       const pairErrors=validateClassificationPair(reformTables,{cst:rule.ibsCbsCst,classTrib:rule.ibsClass||rule.cbsClass,model:row.model,date:fiscalDate(row)});
       if(!/^\d{3}$/.test(String(rule.ibsCbsCst||"")))missing.push(`CST IBS/CBS do item ${index+1}`);
       if(!/^\d{6}$/.test(String(rule.ibsClass||rule.cbsClass||"")))missing.push(`classificacao tributaria IBS/CBS do item ${index+1}`);
@@ -392,15 +408,15 @@ function validateNfeState(state, row) {
       if(!['000','200','400','410','510','515','550','620'].includes(rule.ibsCbsCst)||(rule.monophase&&rule.ibsCbsCst!=='620')||classification?.requiresRegularTaxation||classification?.requiresCreditReversal||indicator?.requiresCreditTransfer||indicator?.requiresAdjustment||indicator?.requiresBaseReduction)missing.push(`enquadramento especial IBS/CBS exige emissor especializado no item ${index+1}`);
       if(number(rule.presumedCreditRate)>0||number(rule.adRemRate)>0)missing.push(`credito presumido/ad rem exige emissor especializado no item ${index+1}; nao sera ignorado`);
       if(number(rule.selectiveTaxRate)>0)missing.push(`Imposto Seletivo exige tabela de CST/cClassTribIS e emissor especializado no item ${index+1}`);
-      const policy=rtcPolicy(settings,row),rates=policy.standardRates;
+      const policy=rtcPolicy(settings,row),simplePlan=rtcSimples.plan(settings,row,policy),rates=simplePlan.snOnly?null:policy.standardRates;
       if(indicator?.requiresTaxation&&rates&&!['return','exchange-return'].includes(row.operationType)){
         for(const [field,expected] of [['ibsUfRate',rates.ibsUfRate],['ibsCityRate',rates.ibsCityRate],['cbsFederalRate',rates.cbsRate]]){
           const actual=field==='cbsFederalRate'?reformRate(rule,'cbsFederalRate','cbsRate'):number(rule[field]);
-          if(expected!==null&&Math.abs(actual-expected)>0.00001)missing.push(`${field} deve ser ${expected}% em ${policy.year} no item ${index+1}`);
+          if(expected!==null&&!(field==='cbsFederalRate'&&simplePlan.cbsZero)&&Math.abs(actual-expected)>0.00001)missing.push(`${field} deve ser ${expected}% em ${policy.year} no item ${index+1}`);
         }
       }
-      if(policy.year>=2027&&indicator?.requiresTaxation&&(rule.cbsFederalRate===undefined||rule.cbsFederalRate===null||!Number.isFinite(Number(rule.cbsFederalRate))))missing.push(`aliquota CBS vigente deve ser configurada explicitamente para ${policy.year} no item ${index+1}`);
-      if(policy.year>=2027&&indicator?.requiresTaxation&&(Number(rule.cbsRateYear||rule.transitionYear)!==policy.year||number(rule.cbsFederalRate)<=0))missing.push(`confirme aliquota e ano de vigencia da CBS ${policy.year} no item ${index+1}; aliquota de 2026 nao sera prorrogada automaticamente`);
+      if(policy.year>=2027&&!simplePlan.snOnly&&!simplePlan.cbsZero&&indicator?.requiresTaxation&&(rule.cbsFederalRate===undefined||rule.cbsFederalRate===null||!Number.isFinite(Number(rule.cbsFederalRate))))missing.push(`aliquota CBS vigente deve ser configurada explicitamente para ${policy.year} no item ${index+1}`);
+      if(policy.year>=2027&&!simplePlan.snOnly&&!simplePlan.cbsZero&&indicator?.requiresTaxation&&(Number(rule.cbsRateYear||rule.transitionYear)!==policy.year||number(rule.cbsFederalRate)<=0))missing.push(`confirme aliquota e ano de vigencia da CBS ${policy.year} no item ${index+1}; aliquota de 2026 nao sera prorrogada automaticamente`);
     }
     if (!Number.isFinite(Number(item.qty)) || !Number.isFinite(Number(item.price)) || Number(item.qty) <= 0 || Number(item.price) <= 0) missing.push(`quantidade/preco do item ${index + 1}`);
   });
@@ -412,6 +428,10 @@ function validateNfeState(state, row) {
   if(row.model==='NF-e'&&recipientType===1&&!digits(row.customerIE||customer.stateRegistration))missing.push('IE do destinatario contribuinte');
   if(row.model==='NF-e'&&recipientType===9&&profile(settings).icmsSimple&&items.some(item=>['101','201'].includes(String(itemRule(state,row,item).csosn)))&&!['return','exchange-return'].includes(row.operationType)&&Number(row.purpose)!==4)missing.push('Credito do Simples exige destinatario contribuinte');
   const destinationUf = advancedFiscal.recipient(state,row).uf;
+  if(destinationUf===String(settings.uf).toUpperCase()){
+    const returning=Number(row.purpose)===4||['return','exchange-return'].includes(row.operationType);
+    items.forEach((item,i)=>{const cfop=String(itemRule(state,row,item).cfop||'');if(!(returning?/^1\d{3}$/:/^5\d{3}$/).test(cfop))missing.push(`CFOP interno incompativel com UF do destinatario no item ${i+1}`);});
+  }
   if(destinationUf!==String(settings.uf).toUpperCase()){
     if(row.model!=='NF-e')missing.push('Operacao interestadual exige NF-e');
     if(!customer.address||!customer.number||!customer.district||!customer.city||digits(customer.cityCode).length!==7||digits(customer.cep).length!==8)missing.push('Endereco completo do destinatario interestadual');
@@ -436,6 +456,7 @@ function validateNfeState(state, row) {
 
 function fiscalLedger(state,row) {
   const items=resolveItems(state,row),policy=rtcPolicy(state.settings,row),totals=totalsFromItems(items,row);
+  const simplePlan=rtcSimples.plan(state.settings,row,policy);
   let discounts=0,others=0;
   return items.map((item,index)=>{
     const rule=itemRule(state,row,item),originalGross=rounded(number(item.qty)*number(item.price));
@@ -456,12 +477,13 @@ function fiscalLedger(state,row) {
     const pis=nonTax.includes(pisCst)?0:rounded(net*number(rule.pisRate)/100);
     const cofins=nonTax.includes(cofinsCst)?0:rounded(net*number(rule.cofinsRate)/100);
     const credit=rtcSpecial.credit(state.settings,row,rule,item);
-    const taxableRtc=policy.emit&&!['400','410','620'].includes(rule.ibsCbsCst);
+    const simple=rule.originalTax?rule.originalTax.simple:policy.emit?rtcSimples.calculate(state.settings,row,rule,policy,net):null;
+    const taxableRtc=policy.emit&&!simplePlan.snOnly&&!['400','410','620'].includes(rule.ibsCbsCst);
     const reference=reformValues(rule,100);
     const effective=(reference.ibsUfRate*(1-reference.ibsReduction/100)*(1-reference.ufDeferral/100)+reference.ibsCityRate*(1-reference.ibsReduction/100)*(1-reference.cityDeferral/100)+reference.cbsRate*(1-reference.cbsReduction/100)*(1-reference.cbsDeferral/100))/100;
-    const numerator=rounded(Math.max(0,net-icms-fcp-fuel.tax-difal.destination-difal.fcp-pis-cofins));
+    const numerator=rounded(Math.max(0,net-icms-fcp-fuel.tax-difal.destination-difal.fcp-pis-cofins-(simplePlan.cbsZero?number(simple?.valueCbs):0)));
     const rtcBase=taxableRtc?rounded(policy.taxesInProduct?(numerator+credit.deductIbs)/(1+effective):numerator):0;
-    const reform=reformValues(taxableRtc?rule:{},rtcBase);
+    const reform=rule.originalTax?rule.originalTax.reform:reformValues(taxableRtc?rule:{},rtcBase);
     if(credit.deductIbs>reform.vIBS)throw Error('Credito presumido dedutivel supera IBS da operacao');
     reform.vIBS=rounded(reform.vIBS-credit.deductIbs);
     let mono=policy.emit?rtcSpecial.mono(state.settings,row,rule,item,numerator):null;
@@ -471,8 +493,11 @@ function fiscalLedger(state,row) {
       if(fixed>numerator)throw Error('Tributacao monofasica supera valor do item');
       mono=rtcSpecial.mono(state.settings,row,rule,item,rounded((numerator-fixed)/(1+rate)));
     }
-    const productLiquid=rounded(gross-icms-fcp-fuel.tax-difal.destination-difal.fcp-pis-cofins-(policy.taxesInProduct?reform.vIBS+reform.vCBS+reform.vIS+(mono?mono.ibsTotal+mono.cbsTotal:0):0));
-    return {item,rule,gross,discount,other,net,icmsNet,icmsBase,icms,fcp,pis,cofins,pisCst,cofinsCst,reform,ipi,ipiReturn,difal,fuel,mono,credit,productLiquid,unitLiquid:productLiquid/number(item.qty),vItem:rounded(net+ipi.value+ipiReturn.value+fuel.retentionValue)};
+    const embeddedSn=simplePlan.snOnly?number(simple?.valueIbs)+number(simple?.valueCbs):simplePlan.cbsZero?number(simple?.valueCbs):0;
+    const productLiquid=rounded(gross-icms-fcp-fuel.tax-difal.destination-difal.fcp-pis-cofins-embeddedSn-(policy.taxesInProduct?reform.vIBS+reform.vCBS+reform.vIS+(mono?mono.ibsTotal+mono.cbsTotal:0):0));
+    const vItem=rounded(net+ipi.value+ipiReturn.value+fuel.retentionValue);
+    if(rule.originalTax&&Math.abs(vItem-rule.originalTax.expectedTotal)>0.01)throw Error('Valor da devolucao deve espelhar o valor proporcional do item original, inclusive descontos e tributos');
+    return {item,rule,gross,discount,other,net,icmsNet,icmsBase,icms,fcp,pis,cofins,pisCst,cofinsCst,reform,ipi,ipiReturn,difal,fuel,mono,credit,simple,simplePlan,originalTax:rule.originalTax,productLiquid,unitLiquid:productLiquid/number(item.qty),vItem};
   });
 }
 function fiscalTaxSummary(state,row){
@@ -530,7 +555,7 @@ function generateNfeXml(state, row, options = {}) {
     const {item,rule,reform}=line;
     const itemTotal=line.gross,itemDiscount=line.discount,itemOther=line.other;
     const pisRate=number(rule.pisRate),cofinsRate=number(rule.cofinsRate),pisCst=line.pisCst;
-    reformTotals.hasReform = reformRequired(state,row);
+    reformTotals.hasReform ||= reformRequired(state,row)&&(!line.originalTax||!!line.originalTax.taxXml);
     reformTotals.base += reform.base;
     reformTotals.vDifIBSUF += reform.vDifIBSUF;
     reformTotals.vDifIBSMun += reform.vDifIBSMun;
@@ -542,14 +567,14 @@ function generateNfeXml(state, row, options = {}) {
     reformTotals.vIS += reform.vIS;
     for(const [field,key] of [['creditIbs','ibs'],['creditCbs','cbs'],['suspendedIbs','ibsSuspended'],['suspendedCbs','cbsSuspended']])reformTotals[field]=number(reformTotals[field])+number(line.credit[key]);
     if(line.mono){reformTotals.mono ||= {ibs:0,cbs:0,ibsRetention:0,cbsRetention:0,ibsRetained:0,cbsRetained:0};for(const key of Object.keys(reformTotals.mono))reformTotals.mono[key]+=line.mono[key];}
-    return `<det nItem="${index + 1}"><prod><cProd>${xml(item.id || item.productId || index + 1)}</cProd><cEAN>${digits(rule.barcode) || "SEM GTIN"}</cEAN><xProd>${xml(item.description || rule.description)}</xProd><NCM>${digits(rule.ncm)}</NCM>${rule.cest ? `<CEST>${digits(rule.cest)}</CEST>` : ""}${rule.taxBenefitCode?`<cBenef>${xml(rule.taxBenefitCode)}</cBenef>`:""}<CFOP>${digits(rule.cfop)}</CFOP><uCom>${xml(item.unit || rule.unit || "UN")}</uCom><qCom>${decimal(item.qty, 4)}</qCom><vUnCom>${decimal(line.gross/number(item.qty), 10)}</vUnCom><vProd>${decimal(itemTotal)}</vProd>${policy.netPriceFields && row.useNetPriceFields ? `<vUnComLiq>${decimal(line.unitLiquid,10)}</vUnComLiq><vProdLiq>${decimal(line.productLiquid)}</vProdLiq>` : ""}<cEANTrib>${digits(rule.barcode) || "SEM GTIN"}</cEANTrib><uTrib>${xml(line.fuel.unit || item.unit || rule.unit || "UN")}</uTrib><qTrib>${decimal(line.fuel.tributaryQuantity || item.qty, 4)}</qTrib><vUnTrib>${decimal(line.gross/number(line.fuel.tributaryQuantity || item.qty), 10)}</vUnTrib>${itemDiscount ? `<vDesc>${decimal(itemDiscount)}</vDesc>` : ""}${itemOther ? `<vOutro>${decimal(itemOther)}</vOutro>` : ""}<indTot>1</indTot>${line.credit.usedGoods?"<indBemMovelUsado>1</indBemMovelUsado>":""}${line.fuel.productXml}</prod><imposto><ICMS>${line.fuel.active?line.fuel.xml:icmsXml(settings, rule, line.icmsNet)}</ICMS>${line.ipi.xml}<PIS>${pisCofinsXml("PIS", line.pisCst, line.net, pisRate)}</PIS><COFINS>${pisCofinsXml("COFINS", line.cofinsCst, line.net, cofinsRate)}</COFINS>${line.difal.xml}${reformRequired(state,row) ? selectiveTaxXml(rule, reform) + ibsCbsXml(rule, reform,line) : ""}</imposto>${line.ipiReturn.xml}${itemPreparation.text(item)?`<infAdProd>${xml(itemPreparation.text(item).slice(0,500))}</infAdProd>`:""}<vItem>${decimal(line.vItem)}</vItem>${itemReferenceXml(settings,row,item)}</det>`;
+    return `<det nItem="${index + 1}"><prod><cProd>${xml(item.id || item.productId || index + 1)}</cProd><cEAN>${digits(rule.barcode) || "SEM GTIN"}</cEAN><xProd>${xml(item.description || rule.description)}</xProd><NCM>${digits(rule.ncm)}</NCM>${rule.cest ? `<CEST>${digits(rule.cest)}</CEST>` : ""}${rule.taxBenefitCode?`<cBenef>${xml(rule.taxBenefitCode)}</cBenef>`:""}<CFOP>${digits(rule.cfop)}</CFOP><uCom>${xml(item.unit || rule.unit || "UN")}</uCom><qCom>${decimal(item.qty, 4)}</qCom><vUnCom>${decimal(line.gross/number(item.qty), 10)}</vUnCom><vProd>${decimal(itemTotal)}</vProd>${policy.netPriceFields && row.useNetPriceFields ? `<vUnComLiq>${decimal(line.unitLiquid,10)}</vUnComLiq><vProdLiq>${decimal(line.productLiquid)}</vProdLiq>` : ""}<cEANTrib>${digits(rule.barcode) || "SEM GTIN"}</cEANTrib><uTrib>${xml(line.fuel.unit || item.unit || rule.unit || "UN")}</uTrib><qTrib>${decimal(line.fuel.tributaryQuantity || item.qty, 4)}</qTrib><vUnTrib>${decimal(line.gross/number(line.fuel.tributaryQuantity || item.qty), 10)}</vUnTrib>${itemDiscount ? `<vDesc>${decimal(itemDiscount)}</vDesc>` : ""}${itemOther ? `<vOutro>${decimal(itemOther)}</vOutro>` : ""}<indTot>1</indTot>${line.credit.usedGoods?"<indBemMovelUsado>1</indBemMovelUsado>":""}${line.simplePlan.activityRequired?`<cAtivSN>${xml(rule.snActivity)}</cAtivSN>`:""}${line.fuel.productXml}</prod><imposto><ICMS>${line.fuel.active?line.fuel.xml:icmsXml(settings, rule, line.icmsNet)}</ICMS>${line.ipi.xml}<PIS>${pisCofinsXml("PIS", line.pisCst, line.net, pisRate)}</PIS><COFINS>${pisCofinsXml("COFINS", line.cofinsCst, line.net, cofinsRate)}</COFINS>${line.difal.xml}${reformRequired(state,row) ? selectiveTaxXml(rule, reform) + ibsCbsXml(rule, reform,line) : ""}</imposto>${line.ipiReturn.xml}${itemPreparation.text(item)?`<infAdProd>${xml(itemPreparation.text(item).slice(0,500))}</infAdProd>`:""}<vItem>${decimal(line.vItem)}</vItem>${itemReferenceXml(settings,row,item)}</det>`;
   }).join("");
   const reformTotalErrors = validateReformTotals(reformTotals, totals.net, ledger);
   if (reformTotalErrors.length) throw new Error(`XML ${row.model} com totalizadores da reforma invalidos: ${reformTotalErrors.join(", ")}`);
   const reformTotalAmount=rounded(ledger.reduce((n,line)=>n+line.vItem,0));
   const liquidTotalXml=policy.netPriceFields && row.useNetPriceFields?`<vProdLiqTot>${decimal(ledger.reduce((n,line)=>n+line.productLiquid,0))}</vProdLiqTot>`:'';
 
-  const reformTotalsXml = `${reformTotals.vIS ? `<ISTot><vIS>${decimal(reformTotals.vIS)}</vIS></ISTot>` : ""}${ibsCbsTotalsXml(reformTotals)}${reformTotals.hasReform ? `<vNFTot>${decimal(reformTotalAmount)}</vNFTot>` : ""}`;
+  const reformTotalsXml = `${reformTotals.vIS ? `<ISTot><vIS>${decimal(reformTotals.vIS)}</vIS></ISTot>` : ""}${ibsCbsTotalsXml(reformTotals).replace("</IBSCBSTot>",rtcSimples.totalsXml(ledger)+"</IBSCBSTot>")}${reformTotals.hasReform ? `<vNFTot>${decimal(reformTotalAmount)}</vNFTot>` : ""}`;
   const document = digits(customer.document);
   const recipientType=Number(row.indIEDest || (customer.taxpayerType==='Contribuinte ICMS'?1:customer.taxpayerType==='Isento'?2:9));
   const finalConsumer=row.model==='NFC-e'?1:row.finalConsumer===undefined?(recipientType===9?1:0):(row.finalConsumer?1:0);
@@ -562,10 +587,10 @@ function generateNfeXml(state, row, options = {}) {
   const contingency = Number(row.emissionType || 1) === 9
     ? `<dhCont>${isoDateTime(row.contingencyAt)}</dhCont><xJust>${xml(row.contingencyReason || "Indisponibilidade temporaria de comunicacao com a SEFAZ")}</xJust>`
     : "";
-  const reference = isReturn && !policy.returnItemReference && /^\d{44}$/.test(digits(row.referencedKey)) ? `<NFref><refNFe>${digits(row.referencedKey)}</refNFe></NFref>` : "";
+  const reference = isReturn && returnReferenceMode(settings,row)==='header' && /^\d{44}$/.test(digits(row.referencedKey)) ? `<NFref><refNFe>${digits(row.referencedKey)}</refNFe></NFref>` : "";
   const additionalInformation=[settings.fiscalResponsible?`Responsavel fiscal: ${settings.fiscalResponsible}`:'',...ledger.filter(l=>l.rule.ibsClass==='620003').map(l=>`Monofasia 620003 - responsavel CNPJ ${l.rule.rtcMono.thirdPartyDocument}; fundamento ${l.rule.rtcMono.legalBasis}`)].filter(Boolean).join('; ');
   if(additionalInformation.length>5000)throw Error('Informacoes complementares superam limite oficial de 5000 caracteres');
-  const nfe = `<NFe xmlns="http://www.portalfiscal.inf.br/nfe"><infNFe Id="NFe${key}" versao="4.00"><ide><cUF>${UF_CODES[settings.uf]}</cUF><cNF>${key.slice(35, 43)}</cNF><natOp>${xml(row.nature || (isReturn ? "Devolucao de venda" : "Venda de mercadoria"))}</natOp><mod>${model}</mod><serie>${Number(row.serie || 1)}</serie><nNF>${Number(row.number || row.id || 1)}</nNF><dhEmi>${isoDateTime(row.issuedAt || (row.date ? row.date + "T12:00:00-03:00" : new Date()))}</dhEmi><tpNF>${isReturn ? "0" : "1"}</tpNF><idDest>${advancedFiscal.recipient(state,row).uf===String(settings.uf).toUpperCase()?1:2}</idDest><cMunFG>${digits(settings.cityCode)}</cMunFG><tpImp>${model === "65" ? "4" : "1"}</tpImp><tpEmis>${Number(row.emissionType || 1)}</tpEmis><cDV>${key.slice(-1)}</cDV><tpAmb>${settings.fiscalEnvironment === "Producao" ? "1" : "2"}</tpAmb><finNFe>${Number(row.purpose || (isReturn ? 4 : 1))}</finNFe><indFinal>${finalConsumer}</indFinal><indPres>1</indPres><procEmi>0</procEmi><verProc>TortelaPlus-0.1.0</verProc>${contingency}${reference}</ide><emit><CNPJ>${digits(settings.document)}</CNPJ><xNome>${xml(settings.legalName || settings.company)}</xNome><enderEmit><xLgr>${xml(settings.address)}</xLgr><nro>${xml(settings.number)}</nro><xBairro>${xml(settings.district)}</xBairro><cMun>${digits(settings.cityCode)}</cMun><xMun>${xml(settings.city)}</xMun><UF>${xml(settings.uf)}</UF><CEP>${digits(settings.cep)}</CEP><cPais>1058</cPais><xPais>BRASIL</xPais></enderEmit><IE>${digits(settings.stateRegistration)}</IE><CRT>${policy.crt}</CRT></emit>${destination}${details}<total>${liquidTotalXml}<ICMSTot><vBC>${decimal(totalIcmsBase)}</vBC><vICMS>${decimal(totalIcms)}</vICMS><vICMSDeson>0.00</vICMSDeson>${difalTotals}<vFCP>${decimal(totalFcp)}</vFCP><vBCST>0.00</vBCST><vST>0.00</vST><vFCPST>0.00</vFCPST><vFCPSTRet>${decimal(totalFcpRetained)}</vFCPSTRet>${fuelTotals}<vProd>${decimal(totals.gross)}</vProd><vFrete>0.00</vFrete><vSeg>0.00</vSeg><vDesc>${decimal(totals.discount)}</vDesc><vII>0.00</vII><vIPI>${decimal(totalIpi)}</vIPI><vIPIDevol>${decimal(sumAdvanced("ipiReturn","value"))}</vIPIDevol><vPIS>${decimal(totalPis)}</vPIS><vCOFINS>${decimal(totalCofins)}</vCOFINS><vOutro>${decimal(totals.other)}</vOutro><vNF>${decimal(totals.net)}</vNF></ICMSTot>${reformTotalsXml}</total><transp><modFrete>9</modFrete></transp><pag>${payments}${change ? `<vTroco>${decimal(change)}</vTroco>` : ""}</pag>${paymentLinksXml(row)}${additionalInformation ? `<infAdic><infCpl>${xml(additionalInformation)}</infCpl></infAdic>` : ""}</infNFe></NFe>`;
+  const nfe = `<NFe xmlns="http://www.portalfiscal.inf.br/nfe"><infNFe Id="NFe${key}" versao="4.00"><ide><cUF>${UF_CODES[settings.uf]}</cUF><cNF>${key.slice(35, 43)}</cNF><natOp>${xml(row.nature || (isReturn ? "Devolucao de venda" : "Venda de mercadoria"))}</natOp><mod>${model}</mod><serie>${Number(row.serie || 1)}</serie><nNF>${Number(row.number || row.id || 1)}</nNF><dhEmi>${isoDateTime(row.issuedAt || (row.date ? row.date + "T12:00:00-03:00" : new Date()))}</dhEmi><tpNF>${isReturn ? "0" : "1"}</tpNF><idDest>${advancedFiscal.recipient(state,row).uf===String(settings.uf).toUpperCase()?1:2}</idDest><cMunFG>${digits(settings.cityCode)}</cMunFG><tpImp>${model === "65" ? "4" : "1"}</tpImp><tpEmis>${Number(row.emissionType || 1)}</tpEmis><cDV>${key.slice(-1)}</cDV><tpAmb>${settings.fiscalEnvironment === "Producao" ? "1" : "2"}</tpAmb><finNFe>${Number(row.purpose || (isReturn ? 4 : 1))}</finNFe><indFinal>${finalConsumer}</indFinal><indPres>1</indPres><procEmi>0</procEmi><verProc>TortelaPlus-0.1.0</verProc>${contingency}${reference}</ide><emit><CNPJ>${digits(settings.document)}</CNPJ><xNome>${xml(settings.legalName || settings.company)}</xNome><enderEmit><xLgr>${xml(settings.address)}</xLgr><nro>${xml(settings.number)}</nro><xBairro>${xml(settings.district)}</xBairro><cMun>${digits(settings.cityCode)}</cMun><xMun>${xml(settings.city)}</xMun><UF>${xml(settings.uf)}</UF><CEP>${digits(settings.cep)}</CEP><cPais>1058</cPais><xPais>BRASIL</xPais></enderEmit><IE>${digits(settings.stateRegistration)}</IE><CRT>${policy.crt}</CRT>${rtcSimples.plan(settings,row,policy).regime&&policy.simplesFields?`<tpRegimeIBSCBS>${xml(rtcSimples.plan(settings,row,policy).regime)}</tpRegimeIBSCBS>`:""}</emit>${destination}${details}<total>${liquidTotalXml}<ICMSTot><vBC>${decimal(totalIcmsBase)}</vBC><vICMS>${decimal(totalIcms)}</vICMS><vICMSDeson>0.00</vICMSDeson>${difalTotals}<vFCP>${decimal(totalFcp)}</vFCP><vBCST>0.00</vBCST><vST>0.00</vST><vFCPST>0.00</vFCPST><vFCPSTRet>${decimal(totalFcpRetained)}</vFCPSTRet>${fuelTotals}<vProd>${decimal(totals.gross)}</vProd><vFrete>0.00</vFrete><vSeg>0.00</vSeg><vDesc>${decimal(totals.discount)}</vDesc><vII>0.00</vII><vIPI>${decimal(totalIpi)}</vIPI><vIPIDevol>${decimal(sumAdvanced("ipiReturn","value"))}</vIPIDevol><vPIS>${decimal(totalPis)}</vPIS><vCOFINS>${decimal(totalCofins)}</vCOFINS><vOutro>${decimal(totals.other)}</vOutro><vNF>${decimal(totals.net)}</vNF></ICMSTot>${reformTotalsXml}</total><transp><modFrete>9</modFrete></transp><pag>${payments}${change ? `<vTroco>${decimal(change)}</vTroco>` : ""}</pag>${paymentLinksXml(row)}${additionalInformation ? `<infAdic><infCpl>${xml(additionalInformation)}</infCpl></infAdic>` : ""}</infNFe></NFe>`;
   const supplement = model === "65" ? nfceSupplement(settings, key, options) : "";
   return `<?xml version="1.0" encoding="UTF-8"?>${nfe.replace("</infNFe></NFe>", `</infNFe>${supplement}</NFe>`)}`;
 }

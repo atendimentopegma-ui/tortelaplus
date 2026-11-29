@@ -1,0 +1,11 @@
+{
+  "environment": "Homologacao",
+  "productionApproved": false,
+  "tenantCode": "loja-1",
+  "relayUrl": "https://relay-fiscal.EXEMPLO.invalid",
+  "relayToken": "",
+  "allowInsecureLoopback": false,
+  "port": 4180,
+  "token": "",
+  "dataDirectory": "C:\\ProgramData\\TortelaPlus\\Fiscal"
+}

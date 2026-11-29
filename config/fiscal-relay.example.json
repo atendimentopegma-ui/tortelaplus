@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "port": 4190,
+  "directory": "C:\\ProgramData\\TortelaPlus\\Relay",
+  "serverToken": "",
+  "encryptionKey": "",
+  "agents": [
+    {"tenantCode":"loja-1","enabled":true,"environment":"Homologacao","tokenHash":""}
+  ]
+}

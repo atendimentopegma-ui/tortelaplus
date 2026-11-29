@@ -4,3 +4,9 @@ server.out.log
 server.err.log
 work
 outputs
+data-local
+backups
+tmp
+.git
+.env*
+bridges/**/build*

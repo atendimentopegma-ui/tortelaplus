@@ -413,6 +413,7 @@ function writeTenantState(tenantCode, state, allowTerminalSettings = false, allo
   normalized.loyaltyLedger=allowDataReset?structuredClone(normalized.loyaltyLedger||[]):loyaltyService.apply(current,normalized,loyaltyStates(),code,readProvider().loyalty);
   normalized.couponRedemptions=allowDataReset?structuredClone(normalized.couponRedemptions||[]):couponService.applySales(current,normalized);
   if (!allowTerminalSettings) normalized.settings.pdvTerminals = structuredClone(current.settings.pdvTerminals || []);
+  if (!allowDataReset) normalized.fiscalQueue=require('./src/server/fiscal-state-preservation').preserveFiscalAuthorizations(current.fiscalQueue,normalized.fiscalQueue);
   normalized._meta = {
     ...(current._meta || {}),
     ...(normalized._meta || {}),
@@ -1914,10 +1915,14 @@ async function initializeAcbrLib(configPath = acbrLibIni, engineName = "nfe") {
 
 async function acbrStatus(tenantState) {
   const settings = tenantState.settings || {};
+  if(String(settings.acbrApiUrl||'').startsWith('relay://')){
+    try{const code=settings.tenantCode;assertFiscalRelayTenant(settings.acbrApiUrl,code);const response=await require('./src/server/fiscal-relay-client').relayRequest(code,'health');return {connected:true,engine:'Agente fiscal por conexao de saida',isolated:true,secure:true,response};}
+    catch(error){return {connected:false,engine:'Agente fiscal por conexao de saida',message:error.message};}
+  }
   if (settings.acbrApiUrl) {
     try {
       const secrets = loadFiscalSecrets(settings.tenantCode || "cliente-exemplo");
-      if (!secrets.acbrApiToken) throw new Error("Token do agente fiscal nao configurado.");
+      if (!secrets.acbrApiToken && !String(tenantState.settings.acbrApiUrl||'').startsWith('relay://')) throw new Error("Token do agente fiscal nao configurado.");
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       const response = await fetch(`${String(settings.acbrApiUrl).replace(/\/+$/, "")}/health`, {
@@ -1977,7 +1982,11 @@ async function fiscalAgentExecute(tenantCode, tenantState, payload) {
   const settings = tenantState.settings || {};
   if (!settings.acbrApiUrl) return null;
   const secrets = loadFiscalSecrets(tenantCode);
-  if (!secrets.acbrApiToken) throw new Error("Token do agente fiscal nao configurado.");
+  if(String(settings.acbrApiUrl).startsWith('relay://')){
+    assertFiscalRelayTenant(settings.acbrApiUrl,tenantCode);
+    return require('./src/server/fiscal-relay-client').relayRequest(tenantCode,'execute',{tenantCode,fiscalConfig:fiscalAgentConfig(tenantCode,tenantState,secrets),...payload});
+  }
+  if (!secrets.acbrApiToken && !String(tenantState.settings.acbrApiUrl||'').startsWith('relay://')) throw new Error("Token do agente fiscal nao configurado.");
   const response = await fetch(`${String(settings.acbrApiUrl).replace(/\/+$/, "")}/fiscal/execute`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${secrets.acbrApiToken}` },
@@ -1988,6 +1997,8 @@ async function fiscalAgentExecute(tenantCode, tenantState, payload) {
   if (!response.ok) throw new Error(result.error || `Agente fiscal respondeu HTTP ${response.status}.`);
   return result;
 }
+
+function assertFiscalRelayTenant(url,code){if(url!=='relay://'+normalizeTenantCode(code))throw Error('Relay fiscal deve corresponder a unidade autenticada');}
 
 function acbrResponseOrThrow(response, operation) {
   const parsed = parseAcbrResponse(response?.response);
@@ -2127,6 +2138,8 @@ function latestTenantPdf(tenantCode, startedAt, label = "documento auxiliar") {
 
 async function transmitFiscalDocument(tenantCode, row, sessionUser) {
   const tenantState = readTenantState(tenantCode);
+  const authorized=(tenantState.fiscalQueue||[]).find(item=>Number(item.id)===Number(row.id)&&item.model===row.model&&item.status==='Autorizada');
+  if(authorized)return authorized;
   const sourceSale = (tenantState.sales || []).find(sale => sale.id === row.saleId);
   if (row.model === "NFC-e" && sourceSale?.emissionMode === "receipt") throw new Error("Esta venda foi registrada com recibo nao fiscal.");
   const missing = validateFiscalDocumentFromState(tenantState, row);
@@ -2158,17 +2171,20 @@ async function transmitFiscalDocument(tenantCode, row, sessionUser) {
   fiscalRow.xmlUrl = xmlFile.url;
   if (tenantState.settings.acbrApiUrl) {
     const secrets = loadFiscalSecrets(tenantCode);
-    if (!secrets.acbrApiToken) throw new Error("Token do agente fiscal nao configurado.");
-    const response = await fetch(`${String(tenantState.settings.acbrApiUrl).replace(/\/+$/, "")}/fiscal/transmit`, {
+    if (!secrets.acbrApiToken && !String(tenantState.settings.acbrApiUrl||'').startsWith('relay://')) throw new Error("Token do agente fiscal nao configurado.");
+    const relayMode=String(tenantState.settings.acbrApiUrl).startsWith('relay://');
+    if(relayMode)assertFiscalRelayTenant(tenantState.settings.acbrApiUrl,tenantCode);
+    const relayPayload={tenantCode,environment:tenantState.settings.fiscalEnvironment,fiscalConfig:fiscalAgentConfig(tenantCode,tenantState,secrets),document:fiscalRow};
+    const response = relayMode ? null : await fetch(`${String(tenantState.settings.acbrApiUrl).replace(/\/+$/, "")}/fiscal/transmit`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${secrets.acbrApiToken}` },
-      body: JSON.stringify({ tenantCode, environment: tenantState.settings.fiscalEnvironment, fiscalConfig: fiscalAgentConfig(tenantCode, tenantState, secrets), document: fiscalRow }),
+      body: JSON.stringify(relayPayload),
       signal: AbortSignal.timeout(65000)
     });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || `Agente fiscal respondeu HTTP ${response.status}.`);
-    if (!result.protocol && result.status !== "Autorizada") throw new Error(result.error || "Agente fiscal nao retornou autorizacao/protocolo.");
-    Object.assign(fiscalRow, result.document || result, { fiscalProvider: "Agente fiscal Windows + ACBr" });
+    const result = relayMode ? await require('./src/server/fiscal-relay-client').relayRequest(tenantCode,'transmit',relayPayload) : await response.json().catch(() => ({}));
+    if (response && !response.ok) throw new Error(result.error || `Agente fiscal respondeu HTTP ${response.status}.`);
+    const agentDocument = require('./src/server/fiscal-agent-result').fiscalAgentDocument(result, fiscalRow.model);
+    Object.assign(fiscalRow, agentDocument, { fiscalProvider: "Agente fiscal Windows + ACBr" });
   } else if (fiscalRow.model === "NFS-e") {
     const configPath = configureAcbrNfseForTenant(tenantCode, tenantState);
     await initializeAcbrLib(configPath, "nfse");
@@ -2264,7 +2280,7 @@ function fiscalProviderStatus(tenantState) {
   if (!settings.fiscalEngine) missing.push("motor fiscal ACBr");
   if ((settings.fiscalEngine || "ACBrMonitor") === "ACBrMonitor" && !settings.acbrHost) missing.push("host ACBrMonitor");
   if ((settings.fiscalEngine || "ACBrMonitor") === "ACBrMonitor" && !settings.acbrPort) missing.push("porta ACBrMonitor");
-  if (settings.acbrApiUrl && !settings.acbrApiTokenConfigured) missing.push("token protegido do agente fiscal");
+  if (settings.acbrApiUrl && !String(settings.acbrApiUrl).startsWith('relay://') && !settings.acbrApiTokenConfigured) missing.push("token protegido do agente fiscal");
   if (!settings.certificateName) missing.push("certificado A1");
   if (!settings.certificateExpiresAt) missing.push("validade do certificado");
   if (!settings.fiscalResponsible) missing.push("responsavel fiscal");
@@ -2320,6 +2336,12 @@ async function databaseIsolationStatus(provider) {
 }
 
 async function handleApi(req, res, urlPath) {
+  if (process.env.TORTELAPLUS_LOCAL_FISCAL_TEST === "true" && req.method === "POST") {
+    const fiscalAction = urlPath.match(/^\/api\/tenant\/([^/]+)\/fiscal\/(transmit|cancel|inutilize|event|manifest|contingency|distribution|query)$/);
+    if (fiscalAction && readTenantState(fiscalAction[1]).settings.fiscalEnvironment !== "Homologacao") {
+      return sendJson(res, 403, { ok: false, error: "Ambiente local de testes: emissão e operações fiscais em produção estão bloqueadas." });
+    }
+  }
   const centralAccess = providerAccess(req);
   if (centralAccess && !urlPath.startsWith("/api/public/") && urlPath !== "/api/health" && !centralRouteAllowed(centralAccess, urlPath)) {
     return sendJson(res, 403, { ok: false, error: "Seu usuario da Central nao possui acesso a este setor." });
@@ -4334,19 +4356,59 @@ async function handleApi(req, res, urlPath) {
     return;
   }
 
+  const certificateMetadataMatch = urlPath.match(/^\/api\/tenant\/([^/]+)\/fiscal\/settings\/certificate$/);
+  if (certificateMetadataMatch && req.method === "POST") {
+    const code = normalizeTenantCode(certificateMetadataMatch[1]);
+    const access = tenantAccessOrProvider(req, readProvider(), code, "settings");
+    if (access.error) return deny(res, access);
+    const body = await readBody(req);
+    try {
+      const saved = loadFiscalSecrets(code);
+      const file = body.certificateFile || saved.certificateA1;
+      const password = body.password || saved.certificatePassword || "";
+      const state=readTenantState(code);
+      let metadata;
+      if(state.settings.acbrApiUrl&&(process.platform!=='win32'||String(state.settings.acbrApiUrl).startsWith('relay://'))){
+        const certificate=a1Certificate.validateCertificate(file),temporary={...state,settings:{...state.settings,certificateName:'vault-a1:'+certificate.sha256}};
+        const result=await fiscalAgentExecute(code,temporary,{fiscalConfig:fiscalAgentConfig(code,temporary,{...saved,certificateA1:certificate,certificatePassword:password}),engine:'nfe',steps:[{method:'certificadometadados'}]});
+        metadata=JSON.parse(result.results?.[0]?.response||'{}');
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(metadata.expiresAt)||!Number.isFinite(Date.parse(metadata.notAfter)))throw Error('Agente nao confirmou a validade do A1');
+      }else metadata=await require("./src/server/a1-metadata").readCertificateMetadata(file, password);
+      return sendJson(res, 200, { ok: true, ...metadata });
+    } catch (error) {
+      return sendJson(res, 422, { ok: false, error: error.message });
+    }
+  }
+
   const fiscalSettingsMatch=urlPath.match(/^\/api\/tenant\/([^/]+)\/fiscal\/settings(\/connection)?$/);
   if(fiscalSettingsMatch&&['GET','POST'].includes(req.method)){
     const code=normalizeTenantCode(fiscalSettingsMatch[1]),provider=readProvider(),access=tenantAccessOrProvider(req,provider,code,'settings');
     if(access.error)return deny(res,access);
     let state=readTenantState(code);const flags=()=>Object.fromEntries(fiscalSettingsPanel.secrets.map(key=>[key,Boolean(state.settings[key+'Configured'])]));
     const revision=()=>crypto.createHash('sha256').update(JSON.stringify([fiscalSettingsPanel.profile(state.settings),flags()])).digest('hex');
-    const payload=()=>{const missing=[...fiscalProviderStatus({...state,fiscalRules:(state.fiscalRules||[]).filter(r=>['NF-e','NFC-e'].includes(r.model))}).missing];if(!state.settings.stateRegistration&&!missing.includes('inscricao estadual'))missing.push('inscricao estadual');if((!state.settings.cscConfigured||!state.settings.cscId)&&!missing.some(value=>value.includes('CSC')))missing.push('CSC e ID CSC da NFC-e');if(!state.settings.acbrApiUrl)missing.push('URL HTTPS do agente fiscal Windows');if(!state.settings.acbrApiTokenConfigured)missing.push('token do agente fiscal');if(state.settings.certificateExpiresAt&&state.settings.certificateExpiresAt<today())missing.push('certificado expirado');if(state.settings.sefazUf&&state.settings.uf&&state.settings.sefazUf!==state.settings.uf)missing.push('UF SEFAZ diferente da UF da empresa');return {ok:true,tenantCode:code,unit:access.tenant.tradeName||code,document:state.settings.document||access.tenant.document||'',config:fiscalSettingsPanel.profile(state.settings),certificateFile:String(state.settings.certificateName||"").startsWith("vault-a1:")?(state.settings.certificateFileName||""):"",configured:flags(),revision:revision(),missing:[...new Set(missing)],lastNumbers:{nfe:Math.max(0,...(state.fiscalQueue||[]).filter(r=>r.model==='NF-e').map(r=>Number(r.number||r.id)||0)),nfce:Math.max(0,...(state.fiscalQueue||[]).filter(r=>r.model==='NFC-e').map(r=>Number(r.number||r.id)||0))}};};
+    const payload=()=>{const missing=[...fiscalProviderStatus({...state,fiscalRules:(state.fiscalRules||[]).filter(r=>['NF-e','NFC-e'].includes(r.model))}).missing];if(!state.settings.stateRegistration&&!missing.includes('inscricao estadual'))missing.push('inscricao estadual');if((!state.settings.cscConfigured||!state.settings.cscId)&&!missing.some(value=>value.includes('CSC')))missing.push('CSC e ID CSC da NFC-e');if(!state.settings.acbrApiUrl)missing.push('URL HTTPS do agente fiscal Windows');if(!String(state.settings.acbrApiUrl||'').startsWith('relay://')&&!state.settings.acbrApiTokenConfigured)missing.push('token do agente fiscal');if(state.settings.certificateExpiresAt&&state.settings.certificateExpiresAt<today())missing.push('certificado expirado');if(state.settings.sefazUf&&state.settings.uf&&state.settings.sefazUf!==state.settings.uf)missing.push('UF SEFAZ diferente da UF da empresa');return {ok:true,tenantCode:code,unit:access.tenant.tradeName||code,document:state.settings.document||access.tenant.document||'',config:fiscalSettingsPanel.profile(state.settings),certificateFile:String(state.settings.certificateName||"").startsWith("vault-a1:")?(state.settings.certificateFileName||""):"",configured:flags(),revision:revision(),missing:[...new Set(missing)],lastNumbers:{nfe:Math.max(0,...(state.fiscalQueue||[]).filter(r=>r.model==='NF-e').map(r=>Number(r.number||r.id)||0)),nfce:Math.max(0,...(state.fiscalQueue||[]).filter(r=>r.model==='NFC-e').map(r=>Number(r.number||r.id)||0))}};};
     if(fiscalSettingsMatch[2]){if(req.method!=='POST')return sendJson(res,405,{ok:false,error:'Use POST.'});try{const result=await acbrStatus(state);return sendJson(res,200,{ok:true,connected:!!result.connected,message:result.connected?'Conexão confirmada':result.message?.startsWith('Atualize o agente fiscal')?result.message:'Confira URL, token e serviço do agente.'});}catch{return sendJson(res,200,{ok:true,connected:false,message:'Não foi possível conectar ao agente fiscal.'});}}
     if(req.method==='GET')return sendJson(res,200,payload());
     const body=await readBody(req);state=readTenantState(code);if(body.revision!==revision())return sendJson(res,409,{ok:false,error:'A configuração foi alterada. Reabra a aba antes de salvar.'});
-    let config,secretValues={};try{config=fiscalSettingsPanel.validate(body.config);if(body.secrets!==undefined&&(!body.secrets||typeof body.secrets!=='object'||Array.isArray(body.secrets)))throw Error('Segredos inválidos.');for(const [key,value]of Object.entries(body.secrets||{})){if(!fiscalSettingsPanel.secrets.includes(key)||typeof value!=='string'||value.length>500)throw Error('Segredo fiscal inválido.');if(value)secretValues[key]=value;}}catch(error){return sendJson(res,422,{ok:false,error:error.message});}
+    let config,secretValues={};try{config=fiscalSettingsPanel.validate(body.config);if(String(config.acbrApiUrl).startsWith('relay://'))assertFiscalRelayTenant(config.acbrApiUrl,code);if(body.secrets!==undefined&&(!body.secrets||typeof body.secrets!=='object'||Array.isArray(body.secrets)))throw Error('Segredos inválidos.');for(const [key,value]of Object.entries(body.secrets||{})){if(!fiscalSettingsPanel.secrets.includes(key)||typeof value!=='string'||value.length>500)throw Error('Segredo fiscal inválido.');if(value)secretValues[key]=value;}}catch(error){return sendJson(res,422,{ok:false,error:error.message});}
     let uploadedA1;if(body.certificateFile!==undefined){try{uploadedA1=a1Certificate.validateCertificate(body.certificateFile);}catch(error){return sendJson(res,422,{ok:false,error:error.message});}secretValues.certificateA1=uploadedA1;config.certificateName='vault-a1:'+uploadedA1.sha256;}
     if(!uploadedA1&&String(config.certificateName).startsWith('vault-a1:')&&config.certificateName!==state.settings.certificateName)return sendJson(res,422,{ok:false,error:'Selecione o arquivo A1 antes de salvar.'});
+    if (String(config.certificateName).startsWith("vault-a1:")) {
+      if(fiscalSecretKey.length<32)return sendJson(res,503,{ok:false,error:'Chave de protecao fiscal indisponivel. Nenhum parametro foi alterado.'});
+      try {
+        const previous = loadFiscalSecrets(code);
+        let metadata;
+        if(config.acbrApiUrl&&(process.platform!=='win32'||String(config.acbrApiUrl).startsWith('relay://'))){
+          const temporary={...state,settings:{...state.settings,...config}};
+          const result=await fiscalAgentExecute(code,temporary,{fiscalConfig:fiscalAgentConfig(code,temporary,{...previous,...secretValues}),engine:'nfe',steps:[{method:'certificadometadados'}]});
+          metadata=JSON.parse(result.results?.[0]?.response||'{}');
+          if(!/^\d{4}-\d{2}-\d{2}$/.test(metadata.expiresAt)||!Number.isFinite(Date.parse(metadata.notAfter)))throw Error('Agente nao confirmou a validade do A1');
+        }else metadata=await require("./src/server/a1-metadata").readCertificateMetadata(uploadedA1 || previous.certificateA1, secretValues.certificatePassword || previous.certificatePassword || "");
+        config.certificateExpiresAt = metadata.expiresAt;
+      } catch (error) {
+        return sendJson(res, 422, { ok: false, error: error.message });
+      }
+    }
     if(Object.keys(secretValues).length){try{saveFiscalSecrets(code,{...loadFiscalSecrets(code),...secretValues});}catch{return sendJson(res,503,{ok:false,error:'Não foi possível proteger os segredos fiscais. Verifique a chave de proteção da hospedagem. Nenhum parâmetro foi alterado.'});}}
     Object.assign(state.settings,config);if(uploadedA1)state.settings.certificateFileName=uploadedA1.fileName;for(const key of fiscalSettingsPanel.secrets.filter(key=>Object.hasOwn(secretValues,key)))state.settings[key+'Configured']=true;
     writeTenantState(code,state);appendTenantAudit(code,'Configuração fiscal alterada','Parâmetros da própria unidade; segredos protegidos',access.session.user);return sendJson(res,200,payload());
@@ -4468,7 +4530,7 @@ async function handleApi(req, res, urlPath) {
   if (tenantFiscalPrintMatch && req.method === "POST") {
     const tenantCode = normalizeTenantCode(tenantFiscalPrintMatch[1]);
     const provider = readProvider();
-    const access = sessionAccess(req, provider, tenantCode, "fiscal");
+    const access = sessionAccess(req, provider, tenantCode, "fiscal_transmit");
     if (access.error) {
       deny(res, access);
       return;
@@ -4481,6 +4543,10 @@ async function handleApi(req, res, urlPath) {
       return;
     }
     try {
+      if ((process.env.TORTELAPLUS_LOCAL_FISCAL_TEST === 'true' || process.env.TORTELAPLUS_NFCE_HTML_PRINT === 'true') && row.model === 'NFC-e') {
+        const receipt = await require('./src/server/local-nfce-print').renderLocalNfce(row);
+        return sendJson(res,200,{ok:true,document:row,html:receipt.html});
+      }
       const isNfse = row.model === "NFS-e";
       if (tenantState.settings.acbrApiUrl) {
         const remote = await fiscalAgentExecute(tenantCode, tenantState, {
@@ -5500,7 +5566,7 @@ async function startServer() {
     }
     serveFile(req, res, urlPath);
   });
-  server.listen(port, () => {
+  server.listen(port, process.env.TORTELAPLUS_HTTP_HOST || "0.0.0.0", () => {
     console.log(`Tortela Plus unidade: http://localhost:${port}`);
     console.log(`Central Tortela: http://localhost:${port}/central-rede.html`);
     console.log(`Central do Franqueado: http://localhost:${port}/central-lojista.html`);

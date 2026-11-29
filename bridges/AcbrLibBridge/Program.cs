@@ -48,6 +48,9 @@ internal sealed class AcbrBridge : IDisposable
         "inicializar" => new(Get<Initial>("NFE_Inicializar")(Arg(args, 0), Arg(args, 1, "")), "ACBrLibNFe inicializada."),
         "finalizar" => new(Get<NoArgs>("NFE_Finalizar")()),
         "ultimoretorno" => Buffer("NFE_UltimoRetorno"),
+        "configgravarvalor" => new(Get<ConfigValue>("NFE_ConfigGravarValor")(Arg(args, 0), Arg(args, 1), Arg(args, 2))),
+        "limparlista" => new(Get<NoArgs>("NFE_LimparLista")()),
+        "limparlistaeventos" => new(Get<NoArgs>("NFE_LimparListaEventos")()),
         "carregarxml" => new(Get<OneString>("NFE_CarregarXML")(Arg(args, 0))),
         "carregareventoxml" => new(Get<OneString>("NFE_CarregarEventoXML")(Arg(args, 0))),
         "carregareventoini" => new(Get<OneString>("NFE_CarregarEventoINI")(Arg(args, 0))),
@@ -87,11 +90,14 @@ internal sealed class AcbrBridge : IDisposable
     private AcbrResult StringBufferCall(string name, string arg) => BufferCall(name, (StringBuilder? b, ref int s) => Get<OneStringBuffer>(name)(arg, b, ref s));
     private AcbrResult BufferCall(string _, Reader call)
     {
-        var size = 0;
-        var code = call(null, ref size);
-        if (size <= 0) return new(code);
+        var size = 65536;
         var buffer = new StringBuilder(size);
-        code = call(buffer, ref size);
+        var code = call(buffer, ref size);
+        if (size > buffer.Capacity)
+        {
+            buffer = new StringBuilder(size);
+            Get<OnlyBuffer>($"{prefix}_UltimoRetorno")(buffer, ref size);
+        }
         return new(code, buffer.ToString());
     }
     private T Get<T>(string name) where T : Delegate
@@ -110,6 +116,7 @@ internal sealed class AcbrBridge : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)] private delegate int Initial(string config, string key);
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)] private delegate int NoArgs();
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)] private delegate int OneString(string value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)] private delegate int ConfigValue(string section, string key, [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)] private delegate int OnlyBuffer(StringBuilder? response, ref int size);
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)] private delegate int OneStringBuffer(string value, StringBuilder? response, ref int size);
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)] private delegate int IntBuffer(int value, StringBuilder? response, ref int size);

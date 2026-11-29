@@ -14,9 +14,15 @@ server.err.log
 server.out.log
 .env
 .env.production
+config/store-agent.json
+config/fiscal-relay.json
+data-local/
 runtime/fiscal/ACBrLib/
 runtime/fiscal/Bridge/
 runtime/fiscal/Certificados/
 runtime/fiscal/Logs/
 runtime/fiscal/Xml/
 runtime/fiscal/Pdf/
+bridges/**/build*/
+bridges/**/compile*.log
+bridges/**/compile*.rsp

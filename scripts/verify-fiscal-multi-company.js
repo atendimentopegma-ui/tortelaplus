@@ -12,7 +12,7 @@ const companies=regimes.map((regime,index)=>{
   return state;
 });
 const snapshots=companies.map(s=>JSON.stringify(s));
-let scenarios=0;
+let scenarios=0,blockedScenarios=0;
 function save(name,xml){if(process.env.RTC_XML_OUTPUT){fs.mkdirSync(process.env.RTC_XML_OUTPUT,{recursive:true});fs.writeFileSync(path.join(process.env.RTC_XML_OUTPUT,name+'.xml'),xml);}}
 for(const [index,state] of companies.entries())for(const environment of ['Homologacao','Producao'])for(const year of [2026,2027])for(const model of ['NF-e','NFC-e','NFS-e']){
   const fixture=structuredClone(state);fixture.settings.fiscalEnvironment=environment;
@@ -26,11 +26,15 @@ for(const [index,state] of companies.entries())for(const environment of ['Homolo
     assert(xml.includes(`<opSimpNac>${op}</opSimpNac>`));
     if(op===2)assert(!xml.includes('<regApTribSN>'));
   }else{
+    if(year>=2027 && ['1','2'].includes(fixture.settings.crt)){
+      assert.throws(()=>generateNfeXml(fixture,document,{csc:'TEST-CSC'}),/cAtivSN/);
+      blockedScenarios++;continue;
+    }
     xml=generateNfeXml(fixture,document,{csc:'TEST-CSC'});
     assert(xml.includes(`<CRT>${fixture.settings.crt}</CRT>`));
     assert(xml.includes(`<xNome>${fixture.settings.company}</xNome>`));
   }
-  assert.equal(xml.includes('<IBSCBS>'),fixture.settings.crt==='3'||year>=2027);
+  assert.equal(xml.includes('<IBSCBS>'),(fixture.settings.crt==='3'||year>=2027)&&(model==='NFS-e'||fixture.settings.crt!=='4'));
   save(`multi-${index}-${year}-${environment}-${model}`,xml);scenarios++;
 }
 assert.deepEqual(companies.map(s=>JSON.stringify(s)),snapshots,'Calculo nao pode modificar dados de nenhuma empresa');
@@ -71,4 +75,4 @@ assert(!generateNfseXml(companies[0],optional).includes('<IBSCBS>'));
 const nonRtc=structuredClone(companies[0]);nonRtc.settings.address='';
 assert(!generateNfseXml(nonRtc,{...optional,service:{...optional.service,reform:{cst:'000',classTrib:'000001',operationCode:'030101',cbsDeferral:50}}}).includes('<IBSCBS>'),'Campos de preparacao RTC nao podem bloquear DPS do Simples quando o grupo nao e aplicavel');
 assert.throws(()=>generateNfseXml(regular,optional),/CST\/cClassTrib/);
-console.log(`OK - ${scenarios} XMLs, 6 regimes, CRT 1/2/3/4, 6 UFs, 2026/2027, dois ambientes; isolamento e rejeicoes; nenhum dado real alterado.`);
+console.log(`OK - ${scenarios} XMLs e ${blockedScenarios} bloqueios Simples/MEI 2027, 6 regimes, CRT 1/2/3/4, 6 UFs, 2026/2027, dois ambientes; isolamento e rejeicoes; nenhum dado real alterado.`);
