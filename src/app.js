@@ -8214,7 +8214,7 @@ async function finishSaleRecord() {
   pdvSaleFinalizing = true;
   const button = byId("finish-sale"), original = button?.innerHTML;
   if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.innerHTML='<strong>Concluindo venda...</strong><span>Aguarde a gravação</span>';}
-  try { await syncChain; await finalizePdvSaleRecord(); }
+  try { if(currentPdvTerminal().emissionMode !== 'receipt') await syncChain; await finalizePdvSaleRecord(); }
   catch(error){alert(`Nao foi possivel concluir a venda. ${error.message || 'Tente novamente.'}`);}
   finally { pdvSaleFinalizing = false;if(button?.isConnected){button.disabled=false;button.removeAttribute('aria-busy');button.innerHTML=original;} }
 }
@@ -8384,6 +8384,23 @@ async function finalizePdvSaleRecord() {
   pdvSelectedCustomer = null;
   authorizedDiscountValue = 0;
   lastCouponSyncError="";
+  // The durable checkpoint above is the completion boundary. A slow server must
+  // not hold the cashier or the printer after a plain receipt sale is protected.
+  if (sale.emissionMode === 'receipt' && !sale.couponCode && !sale.loyaltyPoints) {
+    lastPdvSaleId = sale.id;
+    pdvCompletionMessage = `Venda ${sale.id} salva neste computador · ${money(total)} · pendente de envio à central. Não refaça a venda.`;
+    const sending = save({ saleBase: canReconcileSale ? saleRollback.state : null, saleOperation: sale.operationId });
+    renderShell();
+    autoPrintNonFiscalReceipt(sale);
+    // The sync monitor updates confirmation without rerendering the next cart.
+    void sending.then(async persisted => {
+      if (persisted !== false && !hasPendingLocalChanges()) {
+        const confirmed = state.sales.find(row => row.operationId === sale.operationId);
+        if (confirmed) await createConfiguredSaleCharges(confirmed);
+      }
+    }).catch(error => console.warn('Venda protegida; sincronização continuará automaticamente.', error.message));
+    return;
+  }
   const persisted=await save({ saleBase: canReconcileSale ? saleRollback.state : null, saleOperation: sale.operationId });
   const savedSale = state.sales.find(row => row.operationId === sale.operationId) || sale;
   lastPdvSaleId = savedSale.id;
