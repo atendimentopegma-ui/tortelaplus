@@ -25,7 +25,7 @@ function createRelayWorker(config,{fetchImpl=fetch}={}){
   try{validateJob(job,config);const local=await fetchImpl('http://127.0.0.1:'+Number(config.port||4180)+'/fiscal/'+job.operation,{method:'POST',headers:{Authorization:'Bearer '+config.token,'Content-Type':'application/json'},body:JSON.stringify(job.payload),redirect:'error',signal:AbortSignal.timeout(85000)});const data=await local.json();response=local.ok&&data.ok!==false?{ok:true,data}:{ok:false,error:data.error||'Falha no motor fiscal'};}catch(e){response={ok:false,error:e.message};}
   files.write(job.id,{result:{id:job.id,lease:job.lease,response}});await flush();return true;
  }
- async function run(){while(!stopped){try{await tick();}catch{console.error('Conexao fiscal pendente; nova tentativa automatica.');}if(!stopped)await new Promise(r=>setTimeout(r,2000));}}
+ async function run(){while(!stopped){try{await tick();}catch{console.error('Conexao fiscal pendente; nova tentativa automatica.');}if(!stopped)await new Promise(r=>setTimeout(r,Math.max(2000,Math.min(30000,Number(config.pollIntervalMs)||2000))));}}
  return {tick,run,stop(){stopped=true;}};
 }
 module.exports={createRelayWorker,validateJob};

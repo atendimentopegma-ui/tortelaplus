@@ -2,7 +2,7 @@
 const fs=require('fs'),path=require('path'),{spawnSync}=require('child_process');
 if(process.platform!=='win32')throw Error('Instalador destinado ao Windows');
 const root=path.resolve(__dirname,'..'),configFile=path.join(root,'config/store-agent.json');
-const config=JSON.parse(fs.readFileSync(configFile));require('../src/server/fiscal-relay-worker').createRelayWorker(config).stop();
+const config=JSON.parse(fs.readFileSync(configFile));config.dataDirectory=require('../src/server/store-agent-paths').storeDirectory(config.dataDirectory);require('../src/server/fiscal-relay-worker').createRelayWorker(config).stop();
 if(!path.isAbsolute(config.dataDirectory)||path.parse(config.dataDirectory).root===path.resolve(config.dataDirectory))throw Error('Diretorio persistente especifico obrigatorio');
 fs.mkdirSync(config.dataDirectory,{recursive:true});
 const user=(process.env.USERDOMAIN?process.env.USERDOMAIN+'\\':'')+process.env.USERNAME;
@@ -17,3 +17,5 @@ if(fs.existsSync(vbs))fs.copyFileSync(vbs,vbs+'.before-'+Date.now());
 fs.writeFileSync(vbs,'Set sh = CreateObject("WScript.Shell")\r\nsh.CurrentDirectory = '+q(root)+'\r\nWScript.Quit sh.Run('+q(command)+', 0, True)\r\n');
 console.log('Configurado para o proximo login do usuario, sem janela de console. Nenhum processo atual foi encerrado.');
 console.log('Para iniciar agora, abra o arquivo: '+vbs);
+
+if(process.argv.includes('--start')){const log=fs.openSync(path.join(config.dataDirectory,'startup.log'),'a');try{const child=require('child_process').spawn(process.execPath,[path.join(root,'scripts/start-store-fiscal-agent.js')],{cwd:root,detached:true,windowsHide:true,stdio:['ignore',log,log]});child.unref();console.log('Inicializacao solicitada. O PDV permanece no modo de comprovante ja configurado.');}finally{fs.closeSync(log);}}

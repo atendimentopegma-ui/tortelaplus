@@ -1,9 +1,15 @@
 @echo off
-where node >nul 2>nul
-if errorlevel 1 (
-  echo Instale Node.js antes de continuar.
+set "TORTELA_NODE=%~dp0..\runtime\node\node.exe"
+if not exist "%TORTELA_NODE%" (
+  echo Runtime oficial do Node.js nao encontrado no pacote. Nao continue.
+  pause
   exit /b 1
 )
-node "%~dp0install-store-startup.js"
-if errorlevel 1 exit /b 1
-echo Instalacao local preparada. Consulte a mensagem acima.
+"%TORTELA_NODE%" "%~dp0install-store-startup.js" --start
+if errorlevel 1 (
+  echo Instalacao nao concluiu. Preserve esta janela para conferir o erro.
+  pause
+  exit /b 1
+)
+echo Agente iniciado. O PDV continua com o tipo de comprovante ja configurado.
+pause

@@ -1,0 +1,2 @@
+// Resolve only the documented user-data placeholder; never evaluate shell expressions.
+const path=require('path');function storeDirectory(value){const raw=String(value||'');const result=raw.replace(/%LOCALAPPDATA%/g,()=>{if(!process.env.LOCALAPPDATA)throw Error('LOCALAPPDATA indisponivel');return process.env.LOCALAPPDATA;});if(/%[^%]+%/.test(result)||!path.isAbsolute(result)||path.parse(result).root===path.resolve(result))throw Error('Diretorio persistente exclusivo obrigatorio');return path.resolve(result);}module.exports={storeDirectory};

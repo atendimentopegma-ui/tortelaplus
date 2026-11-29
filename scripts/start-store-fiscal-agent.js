@@ -3,6 +3,7 @@ const fs=require('fs'),path=require('path'),{spawn}=require('child_process');
 const root=path.resolve(__dirname,'..');
 const configFile=process.env.TORTELAPLUS_STORE_AGENT_CONFIG||path.join(root,'config','store-agent.json');
 const config=JSON.parse(fs.readFileSync(configFile));
+config.dataDirectory=require('../src/server/store-agent-paths').storeDirectory(config.dataDirectory);
 if(!config.token||String(config.token).length<32)throw Error('Token exclusivo do agente deve ter pelo menos 32 caracteres.');
 if(!['Homologacao','Producao'].includes(config.environment))throw Error('Ambiente invalido.');
 if(config.environment==='Producao'&&config.productionApproved!==true)throw Error('Producao nao aprovada no arquivo local.');

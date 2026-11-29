@@ -66,6 +66,7 @@ const tenantCache = new Map();
 const fiscalVaultCache = new Map();
 let providerCache = null;
 let postgresStore = null;
+let databaseFiscalRelay = null;
 const readVersionedState = createVersionedStateReader(normalizeTenantCode);
 const coordinateState = createStateCoordinator(() => postgresStore, async (store) => {
   const snapshot = await readVersionedState(store);
@@ -313,6 +314,10 @@ async function initializePersistence() {
 
   postgresStore = new PostgresStore(process.env.DATABASE_URL);
   await postgresStore.initialize();
+  if (fiscalSecretKey.length >= 32) {
+    databaseFiscalRelay = new (require("./src/server/postgres-fiscal-relay").PostgresFiscalRelay)(postgresStore.pool,fiscalSecretKey);
+    await databaseFiscalRelay.initialize();
+  }
   const initializationLock = await postgresStore.pool.connect();
   try {
   await initializationLock.query("BEGIN");
@@ -1934,7 +1939,7 @@ async function initializeAcbrLib(configPath = acbrLibIni, engineName = "nfe") {
 async function acbrStatus(tenantState) {
   const settings = tenantState.settings || {};
   if(String(settings.acbrApiUrl||'').startsWith('relay://')){
-    try{const code=settings.tenantCode;assertFiscalRelayTenant(settings.acbrApiUrl,code);const response=await require('./src/server/fiscal-relay-client').relayRequest(code,'health');return {connected:true,engine:'Agente fiscal por conexao de saida',isolated:true,secure:true,response};}
+    try{const code=settings.tenantCode;assertFiscalRelayTenant(settings.acbrApiUrl,code);const response=await requestFiscalRelay(code,'health');return {connected:true,engine:'Agente fiscal por conexao de saida',isolated:true,secure:true,response};}
     catch(error){return {connected:false,engine:'Agente fiscal por conexao de saida',message:error.message};}
   }
   if (settings.acbrApiUrl) {
@@ -2002,7 +2007,7 @@ async function fiscalAgentExecute(tenantCode, tenantState, payload) {
   const secrets = loadFiscalSecrets(tenantCode);
   if(String(settings.acbrApiUrl).startsWith('relay://')){
     assertFiscalRelayTenant(settings.acbrApiUrl,tenantCode);
-    return require('./src/server/fiscal-relay-client').relayRequest(tenantCode,'execute',{tenantCode,fiscalConfig:fiscalAgentConfig(tenantCode,tenantState,secrets),...payload});
+    return requestFiscalRelay(tenantCode,'execute',{tenantCode,fiscalConfig:fiscalAgentConfig(tenantCode,tenantState,secrets),...payload});
   }
   if (!secrets.acbrApiToken && !String(tenantState.settings.acbrApiUrl||'').startsWith('relay://')) throw new Error("Token do agente fiscal nao configurado.");
   const response = await fetch(`${String(settings.acbrApiUrl).replace(/\/+$/, "")}/fiscal/execute`, {
@@ -2014,6 +2019,23 @@ async function fiscalAgentExecute(tenantCode, tenantState, payload) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || `Agente fiscal respondeu HTTP ${response.status}.`);
   return result;
+}
+
+function requestFiscalRelay(code,operation,payload,options) {
+  return databaseFiscalRelay ? databaseFiscalRelay.request(code,operation,payload,options) : require('./src/server/fiscal-relay-client').relayRequest(code,operation,payload,options);
+}
+async function handleDatabaseRelayAgentRequest(req,res,urlPath) {
+  const match=urlPath.match(/^\/v1\/agent\/([a-z0-9_-]+)\/(poll|result)$/);
+  if(!match || req.method!=="POST")return sendJson(res,404,{error:"Rota inexistente"});
+  if(!databaseFiscalRelay)return sendJson(res,503,{error:"Canal fiscal indisponivel"});
+  const token=String(req.headers.authorization||"").replace(/^Bearer /,"");
+  try {
+    await databaseFiscalRelay.authenticate(match[1],token);
+    const b=await readBody(req);
+    if(match[2]==="poll")return sendJson(res,200,{ok:true,job:await databaseFiscalRelay.claim(match[1],token,b.ready===true)});
+    await databaseFiscalRelay.complete(match[1],token,b.id,b.lease,b.response);
+    return sendJson(res,200,{ok:true});
+  }catch(error){const denied=error.message==="Autenticacao recusada",lease=error.message.includes("concessao expirou");return sendJson(res,denied||lease?403:400,{error:denied?"Autenticacao recusada":lease?"Concessao expirada":"Requisicao fiscal invalida",code:denied?"AUTH_FAILED":lease?"LEASE_CONFLICT":"INVALID_REQUEST"});}
 }
 
 function assertFiscalRelayTenant(url,code){if(url!=='relay://'+normalizeTenantCode(code))throw Error('Relay fiscal deve corresponder a unidade autenticada');}
@@ -2199,7 +2221,7 @@ async function transmitFiscalDocument(tenantCode, row, sessionUser) {
       body: JSON.stringify(relayPayload),
       signal: AbortSignal.timeout(65000)
     });
-    const result = relayMode ? await require('./src/server/fiscal-relay-client').relayRequest(tenantCode,'transmit',relayPayload) : await response.json().catch(() => ({}));
+    const result = relayMode ? await requestFiscalRelay(tenantCode,'transmit',relayPayload) : await response.json().catch(() => ({}));
     if (response && !response.ok) throw new Error(result.error || `Agente fiscal respondeu HTTP ${response.status}.`);
     const agentDocument = require('./src/server/fiscal-agent-result').fiscalAgentDocument(result, fiscalRow.model);
     Object.assign(fiscalRow, agentDocument, { fiscalProvider: "Agente fiscal Windows + ACBr" });
@@ -5578,6 +5600,8 @@ async function startServer() {
   }, 60000).unref();
   server = http.createServer((req, res) => {
     const urlPath = decodeURIComponent(req.url.split("?")[0]);
+    // Outbound-agent polling must not wait behind a transmission holding the state lock.
+    if(urlPath.startsWith("/v1/agent/")){handleDatabaseRelayAgentRequest(req,res,urlPath).catch(()=>sendJson(res,503,{error:"Canal fiscal indisponivel"}));return;}
     // Health is read-only and must not wait behind tenant writes or reload every tenant.
     if (req.method === "GET" && urlPath === "/api/health") {
       handleApi(req,res,urlPath).catch(error=>sendJson(res,500,{ok:false,error:error.message}));
