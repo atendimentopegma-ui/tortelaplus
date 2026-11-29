@@ -23,7 +23,7 @@ function createVersionedStateReader(normalizeCode) {
   }
 
   return async function readVersionedState(store) {
-    const nextProvider = await readRow(store, 'provider_state', providerEntry,
+    const nextProvider = await readRow(store, 'public.provider_state', providerEntry,
       'Central da Rede ausente no PostgreSQL.');
     const nextTenants = new Map();
     for (const tenant of nextProvider.document.clients || []) {

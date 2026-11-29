@@ -22,12 +22,12 @@ class PostgresStore {
 
   async initialize() {
     await this.pool.query(`
-      create table if not exists provider_state (
+      create table if not exists public.provider_state (
         id smallint primary key default 1 check (id = 1),
         document jsonb not null,
         updated_at timestamptz not null default now()
       );
-      create table if not exists provider_audit_logs (
+      create table if not exists public.provider_audit_logs (
         id bigserial primary key,
         created_at timestamptz not null default now(),
         username text not null,
@@ -35,7 +35,7 @@ class PostgresStore {
         detail text,
         ip_address text
       );
-      create table if not exists provider_backups (
+      create table if not exists public.provider_backups (
         id bigserial primary key,
         reason text not null,
         document jsonb not null,
@@ -65,13 +65,13 @@ class PostgresStore {
   }
 
   async readProvider() {
-    const result = await this.pool.query("select document from provider_state where id = 1");
+    const result = await this.pool.query("select document from public.provider_state where id = 1");
     return result.rows[0]?.document || null;
   }
 
   async writeProvider(provider) {
     await this.pool.query(
-      `insert into provider_state (id, document, updated_at) values (1, $1::jsonb, now())
+      `insert into public.provider_state (id, document, updated_at) values (1, $1::jsonb, now())
        on conflict (id) do update set document = excluded.document, updated_at = now()`,
       [JSON.stringify(provider)]
     );
@@ -151,19 +151,19 @@ class PostgresStore {
 
   async audit(username, action, detail, ipAddress = "") {
     await this.pool.query(
-      "insert into provider_audit_logs (username, action, detail, ip_address) values ($1, $2, $3, $4)",
+      "insert into public.provider_audit_logs (username, action, detail, ip_address) values ($1, $2, $3, $4)",
       [username, action, detail, ipAddress]
     );
   }
 
   async writeProviderBackup(reason, document) {
     await this.pool.query(
-      "insert into provider_backups (reason, document) values ($1, $2::jsonb)",
+      "insert into public.provider_backups (reason, document) values ($1, $2::jsonb)",
       [reason, JSON.stringify(document)]
     );
     await this.pool.query(`
-      delete from provider_backups
-      where id not in (select id from provider_backups order by created_at desc limit 30)
+      delete from public.provider_backups
+      where id not in (select id from public.provider_backups order by created_at desc limit 30)
     `);
   }
 

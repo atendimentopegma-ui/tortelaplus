@@ -8,7 +8,7 @@ const { createStateCoordinator } = require('../src/server/coordinated-state');
   function put(table, document) {
     rows.set(table, { version: `${++sequence}:2026-11-04T12:00:00`, document: structuredClone(document) });
   }
-  put('provider_state', { clients: [{ tenantCode: 'loja-1' }, { tenantCode: 'loja-2' }] });
+  put('public.provider_state', { clients: [{ tenantCode: 'loja-1' }, { tenantCode: 'loja-2' }] });
   const tenant1 = '"tenant_loja_1".state_document', tenant2 = '"tenant_loja_2".state_document';
   put(tenant1, { _meta: { revision: 1 }, sales: [{ operationId: 'old-sale' }], payload: 'a'.repeat(350000) });
   put(tenant2, { _meta: { revision: 1 }, sales: [], payload: 'b'.repeat(350000) });
@@ -56,7 +56,7 @@ const { createStateCoordinator } = require('../src/server/coordinated-state');
   assert.equal(snapshot.tenants.get('loja-1')._meta.revision, 3);
   rows.delete(tenant2);
   await assert.rejects(() => read(store), /unidade ausentes/);
-  put('provider_state', { clients: [{ tenantCode: 'loja-1' }, { tenantCode: 'loja-3' }] });
+  put('public.provider_state', { clients: [{ tenantCode: 'loja-1' }, { tenantCode: 'loja-3' }] });
   put('"tenant_loja_3".state_document', { sales: [] });
   snapshot = await read(store);
   assert(!snapshot.tenants.has('loja-2') && snapshot.tenants.has('loja-3'));
@@ -83,3 +83,4 @@ const { createStateCoordinator } = require('../src/server/coordinated-state');
   await coordinators[0](() => assert.equal(caches[0].tenants.get('loja-1').sales.find(s => s.operationId === 'sale-from-pdv').status, 'Cancelado'));
   console.log(`OK: 120 unchanged polls: ${unchangedBytes} simulated response bytes, zero repeated JSON documents; changed data, two service caches, cancellation, failed reads/writes and tenant membership verified.`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
+

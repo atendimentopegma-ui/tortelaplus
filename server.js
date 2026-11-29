@@ -4867,7 +4867,7 @@ async function handleApi(req, res, urlPath) {
       const schema='"'+tenantSchema(code)+'"';
       const files=await postgresStore.pool.query(`select filename,content from ${schema}.file_objects where category=$1 order by created_at desc limit 150`,['backup']);
       for(const row of files.rows){try{add(JSON.parse(row.content.toString('utf8')),'banco-unidade:'+row.filename);}catch{errors.push('banco-unidade:'+row.filename);}}
-      const backups=await postgresStore.pool.query('select id,document from provider_backups order by created_at desc limit 30');
+      const backups=await postgresStore.pool.query('select id,document from public.provider_backups order by created_at desc limit 30');
       for(const row of backups.rows)add(row.document,'banco-central:'+row.id);
     }
     sendJson(res,200,{tenantCode:code,date,snapshots,errors});return;
