@@ -41,7 +41,8 @@
     "verify:fiscal-multi-company": "node scripts/verify-fiscal-multi-company.js && node scripts/verify-fiscal-regimes-api.js",
     "verify:fiscal-cancellation": "node scripts/verify-fiscal-cancellation.js && node scripts/verify-fiscal-cancellation-ui.js",
     "verify:preparation": "node scripts/verify-item-preparation.js",
-    "verify:company-profile": "node scripts/verify-company-profile.js && node scripts/verify-company-profile-ui.js"
+    "verify:company-profile": "node scripts/verify-company-profile.js && node scripts/verify-company-profile-ui.js",
+    "verify:offline-sync": "node scripts/verify-sale-sync.js && node scripts/verify-sync-monitor.js && node scripts/verify-durable-store-browser.js && node scripts/verify-offline-sale-browser-api.js"
   },
   "keywords": [
     "erp",

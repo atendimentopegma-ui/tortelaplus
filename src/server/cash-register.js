@@ -54,16 +54,23 @@ function closeRegister(state,{user,authorizedBy,countedAmount,responsible,closin
   state.cashRegister={...register,open:false,closedAt:closure.closedAt,closedBy:user,closedAmount:closure.closedAmount,difference:closure.difference};
   return closure;
 }
-function assertPdvCashWrite(current,incoming,now=new Date()) {
+function historicalOfflineSale(sale,register,operations,now){
+  const proof=(operations||[]).find(row=>row.operationId===sale.operationId);
+  if(!proof||!sale.operationId||!sale.soldAt||!proof.persistedAt)return false;
+  const sold=Date.parse(sale.soldAt),saved=Date.parse(proof.persistedAt),opened=Date.parse(register.openedAt),day=businessDay(register.openedAt);
+  return Number.isFinite(sold)&&Number.isFinite(saved)&&sold>=opened&&saved>=sold-5000&&saved<=now.getTime()&&businessDay(sale.soldAt)===day&&businessDay(proof.persistedAt)===day&&sale.date===day&&day<businessDay(now);
+}
+function assertPdvCashWrite(current,incoming,now=new Date(),offlineOperations=[]) {
   if(incoming.cashRegister && JSON.stringify(incoming.cashRegister)!==JSON.stringify(current.cashRegister))throw Error("Use os controles protegidos de abertura e fechamento do caixa.");
   if(incoming.cashClosures && JSON.stringify(incoming.cashClosures)!==JSON.stringify(current.cashClosures||[]))throw Error("Use o fechamento protegido para registrar a conferencia do caixa.");
   const existing=new Set((current.sales||[]).map(sale=>String(sale.id)));
   const added=(incoming.sales||[]).filter(sale=>sale.type==="PDV"&&!existing.has(String(sale.id)));
   for(const sale of added){
     if(!current.cashRegister?.open)throw Error("Abra o caixa do dia antes de registrar vendas.");
-    if(cashRegisterStale(current.cashRegister,now))throw Error("Feche o caixa do dia anterior antes de registrar vendas de hoje.");
+    const historical=historicalOfflineSale(sale,current.cashRegister,offlineOperations,now);
+    if(cashRegisterStale(current.cashRegister,now)&&!historical)throw Error("Feche o caixa do dia anterior antes de registrar vendas de hoje.");
     if(sale.cashRegisterOpenedAt!==current.cashRegister.openedAt || (sale.terminalId && current.cashRegister.terminalId && sale.terminalId!==current.cashRegister.terminalId))throw Error("A venda nao pertence ao caixa aberto.");
-    if(sale.date!==businessDay(now))throw Error("A data da venda deve corresponder ao dia de operacao do caixa.");
+    if(sale.date!==businessDay(now)&&!historical)throw Error("A data da venda deve corresponder ao dia de operacao do caixa.");
     require("./pdv-customers").identifySale(current,sale);
     require("../item-preparation").validateSale(sale.items||[]);
     sale.items=require("../item-preparation").ordered(sale.items||[]);
@@ -71,4 +78,4 @@ function assertPdvCashWrite(current,incoming,now=new Date()) {
     require("../combo-sales").validateSale(sale.items||[],current.products||[]);
   }
 }
-module.exports={legacyRegisterTerminalId,registerForTerminal,businessDay,cashRegisterStale,cashBalance,openRegister,closeRegister,assertPdvCashWrite};
+module.exports={legacyRegisterTerminalId,registerForTerminal,businessDay,cashRegisterStale,cashBalance,openRegister,closeRegister,assertPdvCashWrite,historicalOfflineSale};

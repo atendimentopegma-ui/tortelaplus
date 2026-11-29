@@ -66,7 +66,7 @@ const context = {
   URL,
   process: { env: { NODE_ENV: "test" } },
   window: {
-    DurableStore:{operationId:()=>"test-operation-"+Math.random(),checkpoint:async()=>true,acknowledge:async()=>true},
+    DurableStore:{operationId:()=>"test-operation-"+Math.random(),checkpoint:async state=>{context.__durableState=JSON.parse(JSON.stringify(state));return true;},read:async()=>({snapshot:{state:context.__durableState},pending:[]}),acknowledge:async()=>true},
     location: { href: "https://tortelaplus.com.br/", hash: "", pathname: "/", search: "" },
     addEventListener() {},
     removeEventListener() {},

@@ -509,6 +509,7 @@ function ensureSyncMonitor(){
 }
 async function reconnectPendingState(){return await ensureSyncMonitor()?.run(true)||false;}
 window.addEventListener('focus',()=>reconnectPendingState());
+window.addEventListener('online',()=>reconnectPendingState());
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)reconnectPendingState();});
 
 let pendingLocalMemory=false;
@@ -539,14 +540,18 @@ function save(options={}) {
       const localPending = structuredClone(state);
       try {
         const { provider, users, coupons, couponRedemptions, loyaltyLedger, ...tenantState } = structuredClone(state);
+        let offlineOperations=[];
+        if(window.DurableStore){const protectedCopy=await window.DurableStore.read(tenantCode);const ids=new Set((protectedCopy.snapshot?.state?.sales||[]).map(s=>s.operationId).filter(Boolean));if((tenantState.sales||[]).some(s=>s.operationId&&!ids.has(s.operationId)))continue;offlineOperations=protectedCopy.pending.filter(r=>r.envelope).map(r=>({operationId:r.operationId,persistedAt:r.originalSavedAt||r.savedAt}));}
         const result = await api(`/api/tenant/${tenantCode}/state`, {
           method: "POST",
+          timeoutMs: 60000,
           headers: { "X-Pegma-Permission": permission },
-          body: JSON.stringify({ state: tenantState, baseRevision: Number(tenantState._meta?.revision || 0) })
+          body: JSON.stringify({ state: tenantState, baseRevision: Number(tenantState._meta?.revision || 0),offlineOperations })
         });
         const operations=(tenantState.sales||[]).map(s=>s.operationId).filter(Boolean);
         if(operations.length&&window.DurableStore){const confirmed=new Set(result.confirmedSaleOperations||[]);if(operations.some(id=>!confirmed.has(id)))throw Error('O servidor ainda não confirmou todas as vendas. Pendências mantidas.');}
-        if(window.DurableStore)await window.DurableStore.acknowledge(tenantCode,operations,durableVersion);
+        const confirmedSnapshot={...localPending,_meta:{...(localPending._meta||{}),revision:result.revision,updatedAt:new Date().toISOString()}};
+        if(window.DurableStore)await window.DurableStore.acknowledge(tenantCode,operations,durableVersion,confirmedSnapshot);
         state._meta = { ...(state._meta || {}), revision: result.revision, updatedAt: new Date().toISOString() };
         const {provider:ignoreProvider,users:ignoreUsers,coupons:ignoreCoupons,couponRedemptions:ignoreRedemptions,loyaltyLedger:ignoreLoyalty,_meta:ignoreMeta,...currentContent}=state;
         const {_meta:sentMeta,...sentContent}=tenantState;
@@ -560,12 +565,33 @@ function save(options={}) {
           lastCouponSyncError='';preservePendingLocalState('Cupom recusado pelo servidor: '+error.message);showConnectionStatus();if(!options.silent)alert('O servidor recusou um cupom. As vendas foram preservadas neste computador e precisam de conferência antes de sincronizar. Não refaça a venda.');return false;
         }
         if (error.payload?.code === "DATA_RESET") {
-          state=withDefaults({...error.payload.state,provider:state.provider});saleItems=[];lastPdvSaleId=0;
-          cacheTenantState();localStorage.removeItem("tortelaplus-pending-sync");
-          if(!options.silent)alert("Dados de teste foram limpos pela administracao. A tela foi atualizada.");renderShell();return false;
+          preservePendingLocalState('A base do servidor foi reiniciada com dados locais pendentes');
+          syncMonitorStatus.error='A base da central mudou. As vendas locais foram preservadas para conferencia; nao refaca as vendas.';
+          showConnectionStatus();if(!options.silent)alert(syncMonitorStatus.error);return false;
         }
         if (error.status === 409 && error.payload?.state) {
           const remote = error.payload.state;
+          if(window.SaleSync&&window.DurableStore){
+            const live=structuredClone(state),journal=await window.DurableStore.read(tenantCode);
+            if(!window.SaleSync.equal(live,state))continue;
+            const hasEnvelope=journal.pending.some(row=>row.envelope);
+            const missing=(live.sales||[]).some(s=>s.operationId&&!(remote.sales||[]).some(r=>r.operationId===s.operationId));
+            if(hasEnvelope){
+              try{
+                const rebased=window.SaleSync.rebase(remote,live,journal.pending,journal.base);
+                preservePendingLocalState('Conciliacao automatica por identificador unico de venda');
+                state=withDefaults(rebased.state);
+                durableVersion=await window.DurableStore.checkpoint(state,{rebased:rebased.remaining,confirmedBase:rebased.base});
+                await window.DurableStore.acknowledge(tenantCode,(remote.sales||[]).map(s=>s.operationId).filter(Boolean),undefined,rebased.base);
+                try{cacheTenantState();}catch{}
+                if(attempt<2)continue;
+                showConnectionStatus();return false;
+              }catch(reconciliationError){
+                preservePendingLocalState(reconciliationError.message);syncMonitorStatus.error=reconciliationError.message;showConnectionStatus();return false;
+              }
+            }
+            if(missing){preservePendingLocalState('Venda antiga sem movimentos protegidos para conciliacao automatica');syncMonitorStatus.error='Venda protegida exige conferencia assistida; nao refaca a venda.';showConnectionStatus();return false;}
+          }
           if (saleChanges) {
             try {
               state = withDefaults(reconcileConcurrentPdvSale(remote, options.saleBase, saleChanges, options.saleOperation));
@@ -698,7 +724,7 @@ async function api(path, options = {}) {
       headers,
       signal: fetchOptions.signal || controller.signal
     });
-    const payload = await response.json().catch(() => ({}));
+    let payload;try{payload=await response.json();}catch(error){if(error.name==='AbortError')throw error;const incomplete=Error('Resposta incompleta do servidor. Os dados locais continuam protegidos; o envio sera repetido.');incomplete.status=response.status;throw incomplete;}
     if (!response.ok) {
       const error = new Error(payload.error || `API ${response.status}`);
       error.status = response.status;
@@ -732,6 +758,7 @@ async function boot() {
     apiOnline = false;
   }
   renderLogin();
+  if(apiOnline&&sessionId)ensureSyncMonitor()?.start();
   if (apiOnline && sessionId) setTimeout(processPendingFiscalQueue, 1500);
 }
 
@@ -757,6 +784,7 @@ async function loadTenantState(tenantCode) {
     }
   });
       cacheTenantState();
+      if(window.DurableStore?.acceptRemote)await window.DurableStore.acceptRemote(state);
 }
 
 function pdvTerminalId() {
@@ -836,6 +864,7 @@ async function startSession(tenantCode, user, password) {
   sessionStorage.setItem("tortelaplus-session-id", sessionId);
   sessionStorage.setItem("tortelaplus-auth-user", JSON.stringify(authUser));
   state.provider = result.provider;
+  ensureSyncMonitor()?.start();
 }
 
 function endSession() {
@@ -8345,7 +8374,7 @@ async function finalizePdvSaleRecord() {
   fiscalRow.xml = fiscalXml(fiscalRow);
   state.fiscalQueue.push(fiscalRow);
   }
-  try{if(!window.DurableStore)throw Error('Proteção de armazenamento não carregada. Atualize o sistema antes de vender.');await window.DurableStore.checkpoint(state);}catch(error){state=saleRollback.state;saleItems=saleRollback.items;pendingExchangeCredit=saleRollback.credit;lastPdvSaleId=saleRollback.lastSale;alert('Venda NÃO finalizada. Falha ao gravar a cópia protegida: '+error.message);renderShell();return;}
+  try{if(!window.DurableStore)throw Error('Proteção de armazenamento não carregada. Atualize o sistema antes de vender.');await window.DurableStore.checkpoint(state,{base:saleRollback.state,operationId:sale.operationId});}catch(error){state=saleRollback.state;saleItems=saleRollback.items;pendingExchangeCredit=saleRollback.credit;lastPdvSaleId=saleRollback.lastSale;alert('Venda NÃO finalizada. Falha ao gravar a cópia protegida: '+error.message);renderShell();return;}
   saleItems = [];
   saleClubCpf = "";
   pdvSelectedCustomer = null;
@@ -8398,7 +8427,7 @@ function renderNonFiscalReceipt(sale) {
   const logo = new URL("./assets/tortela/logo-tortela.gif?v=1", window.location.href).href;
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Recibo Tortela — Venda ${e(sale.id)}</title><style>
   *{box-sizing:border-box}body{margin:0;background:#eef0f2;color:#111;font:12px Arial,sans-serif}.toolbar{padding:16px;text-align:center}.toolbar button{background:#15803d;color:white;border:0;border-radius:8px;padding:12px 24px;font-weight:bold;cursor:pointer}.ticket{width:80mm;margin:0 auto 24px;padding:5mm;background:white}header{text-align:center}header img{width:40mm;max-height:23mm;object-fit:contain}h1{font-size:15px;margin:8px 0}h2{font-size:13px;margin:12px 0;padding:8px 0;border-top:1px dashed;border-bottom:1px dashed}p{margin:5px 0}.meta{padding:9px 0;border-bottom:1px dashed}.pair{display:flex;justify-content:space-between;gap:10px}table{width:100%;border-collapse:collapse;margin-top:10px}th{text-align:left;font-size:10px;border-bottom:1px solid;padding:6px 0}th:last-child,td:last-child{text-align:right;white-space:nowrap}td{padding:8px 0;vertical-align:top}td:first-child{padding-right:8px}small{display:block;font-size:10px;margin-top:4px}.complement td{padding-top:0;font-size:11px}.totals{border-top:1px dashed;padding:10px 0}.total{font-size:19px;font-weight:bold;margin:10px 0}.footer{text-align:center;border-top:1px dashed;padding-top:12px;font-size:11px}@page{size:80mm auto;margin:0}@media print{body{background:white}.toolbar{display:none}.ticket{margin:0;width:80mm;padding:4mm}tr{break-inside:avoid}}
-  </style></head><body><div class="toolbar"><button onclick="window.print()">Imprimir / Salvar em PDF</button></div><article class="ticket"><header><img src="${e(logo)}" alt="Tortela"><h1>${e(state.settings.company || "Tortela")}</h1><h2>RECIBO NÃO FISCAL</h2></header><div class="meta"><div class="pair"><b>VENDA ${e(sale.id)}</b><span>${e(sale.date)}</span></div><p>Cliente: ${e(sale.customer || "Consumidor Final")}</p><p>Operador: ${e(sale.seller)} · ${e(sale.terminalName || "PDV")}</p></div><table><thead><tr><th>DESCRIÇÃO / QTD. × VALOR</th><th>VALOR</th></tr></thead><tbody>${rows}</tbody></table><div class="totals">${sale.loyaltyPoints?`<div class="pair"><span>Fidelidade: ${e(sale.loyaltyPoints)} pontos (incluído no desconto)</span><span>${e(money(sale.loyaltyDiscount))}</span></div>`:""}${sale.couponCode?`<div class="pair"><span>Cupom ${e(sale.couponCode)} (incluído no desconto)</span><span>${e(money(sale.couponDiscount||0))}</span></div>`:""}<div class="pair"><span>Desconto</span><span>${e(money(sale.discount || 0))}</span></div><div class="pair"><span>Acréscimo</span><span>${e(money(sale.addition || 0))}</span></div><div class="pair total"><span>TOTAL</span><span>${e(money(sale.total))}</span></div><div class="pair"><span>Pagamento</span><span>${e(sale.payment)}</span></div><div class="pair"><span>Valor pago</span><span>${e(money(sale.paidAmount??(sale.payments||[]).reduce((sum,p)=>sum+Number(p.value||0),0)))}</span></div><div class="pair"><span>Troco</span><span>${e(money(sale.change || 0))}</span></div></div><div class="footer"><b>RECIBO NÃO FISCAL</b><p>Não substitui documento fiscal.</p><p>Obrigado pela preferência!</p></div></article></body></html>`;
+  </style></head><body><div class="toolbar"><button onclick="window.print()">Imprimir / Salvar em PDF</button></div><article class="ticket"><header><img src="${e(logo)}" alt="Tortela"><h1>${e(state.settings.company || "Tortela")}</h1><h2>RECIBO NÃO FISCAL</h2></header><div class="meta"><div class="pair"><b>VENDA ${e(sale.id)}</b><span>${e(sale.date)}</span></div><p>Cliente: ${e(sale.customer || "Consumidor Final")}</p><p>Operador: ${e(sale.seller)} · ${e(sale.terminalName || "PDV")}</p>${sale.operationId?`<p style="overflow-wrap:anywhere">Referência única: ${e(sale.operationId)}</p>`:""}</div><table><thead><tr><th>DESCRIÇÃO / QTD. × VALOR</th><th>VALOR</th></tr></thead><tbody>${rows}</tbody></table><div class="totals">${sale.loyaltyPoints?`<div class="pair"><span>Fidelidade: ${e(sale.loyaltyPoints)} pontos (incluído no desconto)</span><span>${e(money(sale.loyaltyDiscount))}</span></div>`:""}${sale.couponCode?`<div class="pair"><span>Cupom ${e(sale.couponCode)} (incluído no desconto)</span><span>${e(money(sale.couponDiscount||0))}</span></div>`:""}<div class="pair"><span>Desconto</span><span>${e(money(sale.discount || 0))}</span></div><div class="pair"><span>Acréscimo</span><span>${e(money(sale.addition || 0))}</span></div><div class="pair total"><span>TOTAL</span><span>${e(money(sale.total))}</span></div><div class="pair"><span>Pagamento</span><span>${e(sale.payment)}</span></div><div class="pair"><span>Valor pago</span><span>${e(money(sale.paidAmount??(sale.payments||[]).reduce((sum,p)=>sum+Number(p.value||0),0)))}</span></div><div class="pair"><span>Troco</span><span>${e(money(sale.change || 0))}</span></div></div><div class="footer"><b>RECIBO NÃO FISCAL</b><p>Não substitui documento fiscal.</p><p>Obrigado pela preferência!</p></div></article></body></html>`;
 }
 
 // A same-origin print frame works after asynchronous persistence without popup permissions.

@@ -1028,7 +1028,7 @@ function readBody(req) {
       if (error) reject(error); else resolve(value);
     };
     const aborted = () => finish(new Error("Requisicao interrompida"));
-    const timer = setTimeout(() => finish(new Error("Tempo esgotado ao receber requisicao")), 15000);
+    const timer = setTimeout(() => finish(new Error("Tempo esgotado ao receber requisicao")), /\/api\/tenant\/[^/]+\/state(?:\?|$)/.test(req.url||'')?45000:15000);
     timer.unref();
     req.once("aborted", aborted);
     req.once("error", aborted);
@@ -4118,7 +4118,9 @@ async function handleApi(req, res, urlPath) {
     const register=registerForTerminal(currentState,access.session.terminalId);
     const incomingOperations=new Map();
     for(const sale of incoming.sales||[]){if(!sale.operationId)continue;if(incomingOperations.has(sale.operationId))return sendJson(res,422,{ok:false,error:'Identificador de venda duplicado. Dados locais mantidos para conferência.'});incomingOperations.set(sale.operationId,sale);}
-    const {missingCommittedSale,confirmPersistedTenant}=require('./src/server/sales-preservation');
+    const {missingCommittedSale,confirmPersistedTenant,saleIdentityConflict}=require('./src/server/sales-preservation');
+    const identityConflict=saleIdentityConflict(currentState,incoming);
+    if(identityConflict)return sendJson(res,409,{ok:false,code:'SALE_IDENTITY_CONFLICT',error:identityConflict,revision:currentRevision,state:publicTenantState(currentState,access.session.terminalId)});
     const missingProtected=missingCommittedSale(currentState,incoming);
     if(missingProtected)return sendJson(res,409,{ok:false,error:'O envio omitiu vendas já protegidas no servidor. É necessário conciliar os dados.',revision:currentRevision,state:publicTenantState(currentState,access.session.terminalId)});
 
@@ -4128,7 +4130,7 @@ async function handleApi(req, res, urlPath) {
     catch(error) { return sendJson(res,403,{ok:false,error:error.message}); }
     try { for(const product of incoming.products||[]){const previous=(currentState.products||[]).find(p=>String(p.id)===String(product.id));if(product.comboPricing?.enabled&&JSON.stringify(product.comboPricing)!==JSON.stringify(previous?.comboPricing))require('./src/combo-sales').validate(product.comboPricing,incoming.products);} }
     catch(error){return sendJson(res,422,{error:error.message});}
-    try { assertPdvCashWrite({...currentState,cashRegister:register},incoming); }
+    try { assertPdvCashWrite({...currentState,cashRegister:register},incoming,new Date(),Array.isArray(body.offlineOperations)?body.offlineOperations:[]); }
     catch(error){return sendJson(res,423,{ok:false,error:error.message});}
     try { loyaltyService.apply(currentState,incoming,loyaltyStates(),tenantCode,readProvider().loyalty); couponService.applySales(currentState,incoming); }
     catch(error){return sendJson(res,422,{ok:false,code:"COUPON_INVALID",error:error.message,state:publicTenantState(currentState,access.session.terminalId)});}
