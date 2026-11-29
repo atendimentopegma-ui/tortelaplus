@@ -4027,6 +4027,14 @@ async function handleApi(req, res, urlPath) {
     const tenantState = readTenantState(tenantCode);
     if (req.method === "POST") {
       const body = await readBody(req);
+      if (body.emissionMode === "nfce") {
+        const missing = require("./src/server/fiscal-activation").activationProblems(tenantState, {localTest:["1","true"].includes(process.env.TORTELAPLUS_LOCAL_FISCAL_TEST)});
+        if (missing.length) return sendJson(res,422,{ok:false,error:"Cupom fiscal ainda nao liberado. Falta: "+missing.join("; ")+". Mantenha Recibo simples."});
+        if (!["1","true"].includes(process.env.TORTELAPLUS_LOCAL_FISCAL_TEST)) {
+          const connection = await acbrStatus(tenantState);
+          if (!connection.connected) return sendJson(res,422,{ok:false,error:"Agente fiscal da loja indisponivel. Mantenha Recibo simples ate concluir os testes."});
+        }
+      }
       try { updateTerminal(tenantState, body.terminalId, body.name, body.emissionMode); }
       catch (error) { return sendJson(res, 400, { ok: false, error: error.message }); }
       writeTenantState(tenantCode, tenantState, true);
@@ -4416,7 +4424,9 @@ async function handleApi(req, res, urlPath) {
       try {
         const previous = loadFiscalSecrets(code);
         let metadata;
-        if(config.acbrApiUrl&&(process.platform!=='win32'||String(config.acbrApiUrl).startsWith('relay://'))){
+        if (!uploadedA1 && !secretValues.certificatePassword && config.certificateName === state.settings.certificateName && previous.certificateA1?.sha256 === String(config.certificateName).slice(9) && /^\d{4}-\d{2}-\d{2}$/.test(state.settings.certificateExpiresAt || "")) {
+          metadata = {expiresAt:state.settings.certificateExpiresAt};
+        } else if(config.acbrApiUrl&&(process.platform!=='win32'||String(config.acbrApiUrl).startsWith('relay://'))){
           const temporary={...state,settings:{...state.settings,...config}};
           const result=await fiscalAgentExecute(code,temporary,{fiscalConfig:fiscalAgentConfig(code,temporary,{...previous,...secretValues}),engine:'nfe',steps:[{method:'certificadometadados'}]});
           metadata=JSON.parse(result.results?.[0]?.response||'{}');
@@ -4562,7 +4572,7 @@ async function handleApi(req, res, urlPath) {
     }
     try {
       if ((process.env.TORTELAPLUS_LOCAL_FISCAL_TEST === 'true' || process.env.TORTELAPLUS_NFCE_HTML_PRINT === 'true') && row.model === 'NFC-e') {
-        const receipt = await require('./src/server/local-nfce-print').renderLocalNfce(row);
+        const receipt = await require('./src/server/local-nfce-print').renderLocalNfce(row,{allowProduction:tenantState.settings.fiscalEnvironment === "Producao"});
         return sendJson(res,200,{ok:true,document:row,html:receipt.html});
       }
       const isNfse = row.model === "NFS-e";

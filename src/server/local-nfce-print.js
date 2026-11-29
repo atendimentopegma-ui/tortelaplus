@@ -1,6 +1,6 @@
 const {spawn} = require('child_process');
 const path = require('path');
-function renderLocalNfce(row) {
+function renderLocalNfce(row,{allowProduction=false}={}) {
   if (row.model !== 'NFC-e' || row.status !== 'Autorizada' || String(row.statusCode) !== '100' || !row.protocol) throw Error('Autorize a NFC-e antes de imprimir.');
   return new Promise((resolve,reject)=>{
     const python = process.env.TORTELAPLUS_LOCAL_PDF_PYTHON;
@@ -13,7 +13,7 @@ function renderLocalNfce(row) {
     child.on('error',err=>{clearTimeout(timer);reject(err);});
     child.on('exit',code=>{clearTimeout(timer);if(code!==0)return reject(Error('Falha ao gerar cupom local: '+error.slice(-500)));try{resolve(JSON.parse(output));}catch{reject(Error('Resposta de impressao invalida.'));}});
     child.stdin.on('error',err=>{clearTimeout(timer);reject(err);});
-    child.stdin.end(JSON.stringify({id:row.id,xml:row.xml,key:row.key,protocol:row.protocol,allowProduction:process.env.TORTELAPLUS_LOCAL_FISCAL_TEST!=='true'&&process.env.TORTELAPLUS_FISCAL_ALLOW_PRODUCTION==='1'}));
+    child.stdin.end(JSON.stringify({id:row.id,xml:row.xml,key:row.key,protocol:row.protocol,allowProduction:!['1','true'].includes(process.env.TORTELAPLUS_LOCAL_FISCAL_TEST)&&(allowProduction||process.env.TORTELAPLUS_FISCAL_ALLOW_PRODUCTION==='1')}));
   });
 }
 module.exports={renderLocalNfce};
