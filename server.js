@@ -63,6 +63,7 @@ const acbrEngines = {
 const providerSessions = new Map();
 const loginAttempts = new Map();
 const tenantCache = new Map();
+const fiscalVaultCache = new Map();
 let providerCache = null;
 let postgresStore = null;
 const readVersionedState = createVersionedStateReader(normalizeTenantCode);
@@ -72,6 +73,13 @@ const coordinateState = createStateCoordinator(() => postgresStore, async (store
   for (const [code, document] of snapshot.tenants) {
     fresh.set(code, withTenantStateDefaults(document, code));
   }
+  const vaults = new Map();
+  for (const [code] of fresh) {
+    const stored = await store.readFile(code, "secrets", "fiscal-vault.json");
+    if (stored) vaults.set(code, JSON.parse(stored.content.toString("utf8")));
+  }
+  fiscalVaultCache.clear();
+  for (const [code, payload] of vaults) fiscalVaultCache.set(code, payload);
   providerCache = snapshot.provider;
   tenantCache.clear();
   for (const [code, state] of fresh) tenantCache.set(code, state);
@@ -790,7 +798,13 @@ function saveFiscalResponse(tenantCode, filename, response) {
 function saveFiscalSecrets(tenantCode, secrets) {
   if (fiscalSecretKey.length < 32) throw new Error("Configure TORTELAPLUS_SECRET_KEY com pelo menos 32 caracteres no provedor.");
   const payload = encryptVaultPayload(secrets);
-  fs.writeFileSync(path.join(tenantStorageDir(tenantCode, "secrets"), "fiscal-vault.json"), JSON.stringify(payload));
+  const code = normalizeTenantCode(tenantCode);
+  if (postgresStore) {
+    fiscalVaultCache.set(code, payload);
+    postgresStore.queue(() => postgresStore.writeFile(code, "secrets", "fiscal-vault.json", "application/json", Buffer.from(JSON.stringify(payload), "utf8")));
+  } else {
+    fs.writeFileSync(path.join(tenantStorageDir(code, "secrets"), "fiscal-vault.json"), JSON.stringify(payload));
+  }
 }
 
 function encryptVaultPayload(secrets) {
@@ -806,6 +820,10 @@ function encryptVaultPayload(secrets) {
 }
 
 function loadFiscalSecrets(tenantCode) {
+  if (postgresStore) {
+    const payload = fiscalVaultCache.get(normalizeTenantCode(tenantCode));
+    return payload ? decryptVaultPayload(payload) : {};
+  }
   const vaultPath = path.join(tenantStorageDir(tenantCode, "secrets"), "fiscal-vault.json");
   if (!fs.existsSync(vaultPath)) return {};
   return decryptVaultPayload(JSON.parse(fs.readFileSync(vaultPath, "utf8")));
