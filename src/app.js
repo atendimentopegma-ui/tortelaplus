@@ -1680,9 +1680,11 @@ function peopleTable() {
       <button class="btn" type="button" id="edit-selected-person" ${selected?'':'disabled'}>Editar cadastro</button>
       <button class="btn ${selected?.active===false?'primary':'danger'}" type="button" id="toggle-selected-person" ${selected?'':'disabled'}>${selected?.active===false?'Ativar cadastro':'Inativar cadastro'}</button>
       <button class="btn primary" type="button" id="customer-message-one" ${selected?.type==='Cliente' && selected.active!==false && CustomerInsights.phone(selected)?'':'disabled'}>Preparar WhatsApp individual</button>
+      <button class="btn primary" type="button" id="customer-new-promotion">Nova promoção WhatsApp</button>
+      <button class="btn" type="button" id="customer-campaign-history">Campanhas WhatsApp salvas</button>
       <button class="btn" type="button" id="customer-mark-filtered">Marcar clientes filtrados para mensagem</button>
       <button class="btn" type="button" id="customer-clear-selection">Limpar seleção de mensagens</button>
-      <button class="btn primary" type="button" id="customer-message-group">Preparar mensagens selecionadas (${customerMessageIds.size})</button>
+      <button class="btn primary" type="button" id="customer-message-group">Promoção para selecionados (${customerMessageIds.size})</button>
       <button class="btn" type="button" id="open-store-leads">Cadastros da loja online / não atendidos</button>
       <button class="btn" type="button" id="open-crm-loyalty">Pontos de fidelidade / extrato</button>
       <button class="btn" type="button" id="edit-crm-tags" ${selected?.type==='Cliente'?'':'disabled'}>Etiquetas do cliente</button>
@@ -1692,7 +1694,21 @@ function peopleTable() {
   `;
 }
 
-function openCustomerMessages(ids) {
+function openCustomerMessages(ids=[]) {
+  const unit=state.settings.tenantCode,units=[{code:unit,name:state.settings.company||unit}];
+  const rows=state.people.filter(p=>p.type==='Cliente').map(p=>({...p,unitCode:unit,phone:CustomerInsights.phone(p)}));
+  PromotionComposer.open({units,rows,selected:ids.map(id=>unit+':'+id),onSave:body=>openStoreCampaigns(body)});
+}
+async function openStoreCampaigns(body) {
+  const container=document.createElement('dialog');container.className='customer-message-dialog';
+  container.innerHTML='<button class="btn" data-close>Fechar histórico</button><div data-history></div>';
+  container.querySelector('[data-close]').onclick=()=>container.close();container.onclose=()=>container.remove();
+  const manager=await CrmManualCampaigns.mount(container.querySelector('[data-history]'),api,{unit:state.settings.tenantCode});
+  document.body.appendChild(container);container.showModal();
+  if(body)try{await manager.create(body);}catch(error){container.close();throw error;}
+}
+
+function openIndividualCustomerMessages(ids) {
   const recipients=[...new Map(state.people.filter(p=>ids.includes(String(p.id))&&p.type==="Cliente"&&p.active!==false&&CustomerInsights.phone(p)).map(p=>[CustomerInsights.phone(p),p])).values()];
   if(!recipients.length)return alert("Selecione clientes ativos com telefone ou WhatsApp válido no cadastro.");
   const dialog=document.createElement("dialog");dialog.className="customer-message-dialog";
@@ -4085,10 +4101,12 @@ function bindCurrentModule() {
   const applyCustomerFilters=()=>{personSearch=byId("person-search")?.value || personSearch; customerPeriod=Number(byId("customer-period")?.value || 30);customerFrequency=byId("customer-frequency")?.value || "all";customerRegion=byId("customer-region")?.value || "";customerMinTotal=Math.max(0,Number(byId("customer-min-total")?.value || 0));customerMessageIds.clear();renderShell();};
   byId("apply-customer-insights")?.addEventListener("click",applyCustomerFilters);
   byId("clear-customer-insights")?.addEventListener("click",()=>{customerPeriod=30;customerFrequency="all";customerRegion="";customerMinTotal=0;customerMessageIds.clear();renderShell();});
-  document.querySelectorAll("[data-customer-message]").forEach(input=>input.addEventListener("change",()=>{if(input.checked)customerMessageIds.add(input.dataset.customerMessage);else customerMessageIds.delete(input.dataset.customerMessage);const b=byId("customer-message-group");if(b)b.textContent=`Preparar mensagens selecionadas (${customerMessageIds.size})`;}));
-  byId("customer-mark-filtered")?.addEventListener("click",()=>{document.querySelectorAll("[data-customer-message]:not(:disabled)").forEach(input=>{input.checked=true;customerMessageIds.add(input.dataset.customerMessage);});const b=byId("customer-message-group");if(b)b.textContent=`Preparar mensagens selecionadas (${customerMessageIds.size})`;});
-  byId("customer-clear-selection")?.addEventListener("click",()=>{customerMessageIds.clear();document.querySelectorAll("[data-customer-message]").forEach(input=>input.checked=false);const b=byId("customer-message-group");if(b)b.textContent="Preparar mensagens selecionadas (0)";});
-  byId("customer-message-one")?.addEventListener("click",()=>openCustomerMessages([String(selectedPersonId)]));
+  document.querySelectorAll("[data-customer-message]").forEach(input=>input.addEventListener("change",()=>{if(input.checked)customerMessageIds.add(input.dataset.customerMessage);else customerMessageIds.delete(input.dataset.customerMessage);const b=byId("customer-message-group");if(b)b.textContent=`Promoção para selecionados (${customerMessageIds.size})`;}));
+  byId("customer-mark-filtered")?.addEventListener("click",()=>{document.querySelectorAll("[data-customer-message]:not(:disabled)").forEach(input=>{input.checked=true;customerMessageIds.add(input.dataset.customerMessage);});const b=byId("customer-message-group");if(b)b.textContent=`Promoção para selecionados (${customerMessageIds.size})`;});
+  byId("customer-clear-selection")?.addEventListener("click",()=>{customerMessageIds.clear();document.querySelectorAll("[data-customer-message]").forEach(input=>input.checked=false);const b=byId("customer-message-group");if(b)b.textContent="Promoção para selecionados (0)";});
+  byId("customer-message-one")?.addEventListener("click",()=>openIndividualCustomerMessages([String(selectedPersonId)]));
+  byId("customer-campaign-history")?.addEventListener("click",()=>openStoreCampaigns().catch(error=>alert(error.message)));
+  byId("customer-new-promotion")?.addEventListener("click",()=>openCustomerMessages());
   byId("customer-message-group")?.addEventListener("click",()=>openCustomerMessages([...customerMessageIds]));
   byId("person-doc")?.addEventListener("input", event=>{ const kind=personDocumentKind(event.target.value); const hint=byId("person-document-kind"); if(hint) hint.textContent=kind==="PF"?"PF — Pessoa física":kind==="PJ"?"PJ — Pessoa jurídica":"Informe CPF para PF ou CNPJ para PJ."; });
   byId("toggle-selected-person")?.addEventListener("click",()=>togglePersonRecord(Number(selectedPersonId)));
