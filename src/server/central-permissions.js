@@ -5,6 +5,7 @@ function routePermissions(path) {
   if (path.startsWith("/api/provider/auth/")) return [];
   if (path === "/api/network/summary") return [];
   if (path === "/api/network/product-catalog") return ["products"];
+  if (path === "/api/network/product-tax-sources") return ["products"];
   if (path === "/api/network/sales-reports") return ["sales"];
   if (/^\/api\/tenant\/[^/]+\/cash-closure-reports$/.test(path)) return ["sales"];
   if (path === "/api/provider/company-profile") return ["deployment"];

@@ -2873,6 +2873,17 @@ async function handleApi(req, res, urlPath) {
     return;
   }
 
+  if (urlPath === '/api/network/product-tax-sources' && req.method==='GET') {
+    const access=providerAccess(req);if(!access)return sendJson(res,401,{error:'Entre na Central para copiar parâmetros fiscais.'});
+    if(!permissionsFor(access).includes('products'))return sendJson(res,403,{error:'Sem permissão para Produtos na Central.'});
+    const provider=readProvider(),units=provider.clients.filter(c=>c.status==='Ativo').map(c=>({code:c.tenantCode,name:c.tradeName}));
+    const unit=new URL(req.url,'http://localhost').searchParams.get('unit');
+    if(unit&&!units.some(u=>u.code===unit))return sendJson(res,404,{error:'Loja de origem não encontrada.'});
+    const {taxProjection,taxSignature}=require('./src/server/network-catalog');
+    const products=unit?readTenantState(unit).products.map(p=>({id:p.id,description:p.description,...taxProjection(p),signature:taxSignature(p)})):[];
+    return sendJson(res,200,{units,products});
+  }
+
   if (urlPath === "/api/network/product-catalog" && ["GET","POST"].includes(req.method)) {
     const access=providerAccess(req);
     if(!access)return sendJson(res,401,{error:"Entre na Central para gerenciar o catálogo."});
@@ -2880,7 +2891,7 @@ async function handleApi(req, res, urlPath) {
     const provider=readProvider();
     if(req.method==='GET')return sendJson(res,200,{units:provider.clients.filter(c=>c.status==='Ativo').map(c=>({code:c.tenantCode,name:c.tradeName})),products:provider.networkProductCatalog||[]});
     const body=await readBody(req);
-    let plan;try{const states=Object.fromEntries((Array.isArray(body.units)?body.units:[]).filter(c=>provider.clients.some(t=>t.tenantCode===c)).map(c=>[c,readTenantState(c)]));plan=require('./src/server/network-catalog').plan(provider,states,body,access.username);}catch(error){return sendJson(res,422,{error:error.message});}
+    let plan;try{const states=Object.fromEntries([...(Array.isArray(body.units)?body.units:[]),body.taxSource?.unitCode].filter(c=>provider.clients.some(t=>t.tenantCode===c)).map(c=>[c,readTenantState(c)]));plan=require('./src/server/network-catalog').plan(provider,states,body,access.username);}catch(error){return sendJson(res,422,{error:error.message});}
     for(const target of plan.targets)if(!target.existing){writeTenantState(target.code,target.state);appendTenantAudit(target.code,'Produto recebido da Central',`${plan.record.product.description} · cadastro ${plan.record.id} · estoque inicial zero`,access.username);}
     provider.networkProductCatalog=[...(provider.networkProductCatalog||[]).filter(r=>r.id!==plan.record.id),plan.record];
     writeProvider(provider);appendProviderAudit('Produto distribuído',`${plan.record.product.description}: ${plan.targets.map(t=>t.code).join(', ')}`,access.username,requestIp(req));
