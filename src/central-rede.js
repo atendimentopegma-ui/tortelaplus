@@ -11,7 +11,7 @@ const modules = [
   ["users", "Usuarios da Central", "Acessos por setor"],
   ["myaccess", "Meu acesso", "Alterar minha senha"],
   ["sales", "Vendas", "Hora, dia e mes"],
-  ["products", "Produtos", "Ranking e estoque"],
+  ["products", "Produtos", "Cadastro, lojas e estoque"],
   ["orders", "Pedidos", "Automaticos"],
   ["promotions", "Promocoes", "Rede ou unidades"],
   ["royalties", "Royalties", "Propaganda e taxas"],
@@ -318,7 +318,8 @@ function renderProducts() {
     .filter(([code]) => code)
     .sort((a, b) => String(a[1]).localeCompare(String(b[1]), "pt-BR"));
   return `<div class="network-module network-products">
-    ${moduleTitle("Produtos e estoque", "Consulte o saldo das unidades e veja quais produtos precisam de reposição.")}
+    ${moduleTitle("Produtos e estoque", "Cadastre produtos para as lojas e acompanhe o estoque de cada unidade.")}
+    <section class="network-card" id="network-product-catalog"></section>
     <section class="network-card network-stock-guide">
       <div><h2>Chegou mercadoria?</h2><p>Digite a quantidade que chegou na linha do produto e clique em Somar. Para compras com nota fiscal em XML, use Compras na Retaguarda.</p></div>
       <a class="btn primary" href="https://tortelaplus.com.br/index.html#module=stock&amp;stock=movimento">Registrar entrada de estoque</a>
@@ -988,6 +989,7 @@ function bindRender() {
   });
   byId("refresh").addEventListener("click", boot);
   bindNetworkStockFilters();
+  if(byId('network-product-catalog'))NetworkProductCatalog.mount(byId('network-product-catalog'),{api});
   document.querySelectorAll("[data-network-module]").forEach((button) => button.addEventListener("click", () => {
     currentModule = button.dataset.networkModule;
     sessionStorage.setItem("tortela-central-module", currentModule);
