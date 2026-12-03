@@ -41,4 +41,26 @@ function plan(provider,states,body,operator){
  for(const t of targets)if(!record.units.some(u=>u.code===t.code))record.units.push({code:t.code,productId:t.productId,distributedAt:new Date().toISOString()});
  return {targets,record};
 }
-module.exports={validate,plan,taxProjection,taxSignature};
+function planPrices(provider,states,body,operator){
+ const price=Number(body.price);
+ if(!/^[a-f0-9-]{36}$/i.test(String(body.operationId||''))||!Number.isFinite(price)||price<0||price>1000000||Math.abs(price*100-Math.round(price*100))>0.000001)throw Error('Informe um preço válido com até duas casas decimais.');
+ if(!Array.isArray(body.targets)||!body.targets.length||body.targets.length>1000)throw Error('Selecione os produtos e as lojas.');
+ const targets=body.targets.map(t=>({unitCode:String(t.unitCode||''),productId:Number(t.productId),expectedPrice:Number(t.expectedPrice)}));
+ const keys=targets.map(t=>t.unitCode+':'+t.productId).sort();if(new Set(keys).size!==keys.length)throw Error('Produto repetido no envio.');
+ const previous=(provider.networkProductPriceChanges||[]).find(r=>r.id===body.operationId);
+ if(previous){
+  if(previous.price!==price||JSON.stringify(previous.keys)!==JSON.stringify(keys)||previous.catalogId!==(body.catalogId||''))throw Error('Este envio já foi usado para outra alteração.');
+  const repairs={},changes=[],history=provider.networkProductPriceChanges||[],later=history.slice(history.indexOf(previous)+1);
+  for(const c of previous.changes){const current=states[c.unitCode],p=current?.products.find(p=>p.id===c.productId);if(!p)throw Error('Produto não encontrado para conferir o envio.');const newer=later.some(r=>r.changes.some(t=>t.unitCode===c.unitCode&&t.productId===c.productId));if(newer){changes.push({...c,price:Number(p.price)});continue;}if(Number(p.price)!==price){if(Number(p.price)!==c.expectedPrice)throw Error('O preço mudou. Atualize a lista antes de corrigir.');const next=repairs[c.unitCode]||structuredClone(current);next.products.find(p=>p.id===c.productId).price=price;repairs[c.unitCode]=next;}changes.push({...c,price});}
+  return {existing:true,changes,states:repairs,record:previous,catalog:(provider.networkProductCatalog||[]).find(r=>r.id===previous.catalogId)};
+ }
+ const catalog=body.catalogId?(provider.networkProductCatalog||[]).find(r=>r.id===body.catalogId):null;
+ if(body.catalogId&&!catalog)throw Error('Cadastro da Central não encontrado.');
+ const changedStates={},changes=[];
+ for(const t of targets){if(!provider.clients.some(c=>c.tenantCode===t.unitCode&&c.status==='Ativo'))throw Error('Loja indisponível: '+t.unitCode);const current=states[t.unitCode],p=current?.products.find(p=>p.id===t.productId);if(!p)throw Error('Produto não encontrado na loja '+t.unitCode);if(catalog&&p.networkCatalogId!==catalog.id)throw Error('Produto não pertence a este cadastro da Central.');if(!Number.isFinite(t.expectedPrice)||Number(p.price)!==t.expectedPrice)throw Error('O preço mudou na loja '+t.unitCode+'. Atualize a lista antes de corrigir.');
+  const next=changedStates[t.unitCode]||structuredClone(current);next.products.find(p=>p.id===t.productId).price=price;changedStates[t.unitCode]=next;changes.push({...t,price,description:p.description});
+ }
+ const updatedCatalog=catalog?structuredClone(catalog):null;if(updatedCatalog)updatedCatalog.product.price=price;
+ return {states:changedStates,changes,catalog:updatedCatalog,record:{id:body.operationId,price,keys,catalogId:body.catalogId||'',changes,createdAt:new Date().toISOString(),createdBy:operator},existing:false};
+}
+module.exports={validate,plan,planPrices,taxProjection,taxSignature};

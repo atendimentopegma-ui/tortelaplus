@@ -1114,7 +1114,7 @@ function publicTenantState(state, terminalId) {
 }
 
 function publicProvider(provider) {
-  const { providerAdmins, marketingCampaigns, crmAutomations, crmWhatsapp, storeLeads, networkProductCatalog, companyProfile: privateCompanyProfile, ...safe } = provider;
+  const { providerAdmins, marketingCampaigns, crmAutomations, crmWhatsapp, storeLeads, networkProductCatalog, networkProductPriceChanges, companyProfile: privateCompanyProfile, ...safe } = provider;
   return {
     ...safe,
     clients: (safe.clients || []).map(publicTenant)
@@ -2873,6 +2873,18 @@ async function handleApi(req, res, urlPath) {
     return;
   }
 
+  if(urlPath==='/api/network/product-prices' && req.method==='POST'){
+    const access=providerAccess(req);if(!access)return sendJson(res,401,{error:'Entre na Central para alterar preços.'});if(!permissionsFor(access).includes('products'))return sendJson(res,403,{error:'Sem permissão para Produtos na Central.'});
+    const body=await readBody(req),provider=readProvider();let plan;
+    try{const states=Object.fromEntries((Array.isArray(body.targets)?body.targets:[]).filter(t=>provider.clients.some(c=>c.tenantCode===t.unitCode)).map(t=>[t.unitCode,readTenantState(t.unitCode)]));plan=require('./src/server/network-catalog').planPrices(provider,states,body,access.username);}catch(error){return sendJson(res,422,{error:error.message});}
+    for(const [code,state]of Object.entries(plan.states)){writeTenantState(code,state);appendTenantAudit(code,'Preço corrigido pela Central',plan.changes.filter(c=>c.unitCode===code).map(c=>`${c.description}: ${c.expectedPrice} para ${c.price}`).join('; '),access.username);}
+      if(!plan.existing){if(plan.catalog)provider.networkProductCatalog=provider.networkProductCatalog.map(r=>r.id===plan.catalog.id?plan.catalog:r);
+      provider.networkProductPriceChanges=[...(provider.networkProductPriceChanges||[]),plan.record].slice(-1000);writeProvider(provider);appendProviderAudit('Preços corrigidos',plan.changes.map(c=>`${c.unitCode}/${c.productId}: ${c.expectedPrice} para ${c.price}`).join('; '),access.username,requestIp(req));
+    }
+    if(postgresStore){try{await postgresStore.pending;const stored=await postgresStore.readProvider();if(!stored.networkProductPriceChanges?.some(r=>r.id===body.operationId))throw Error('Sem confirmação.');for(const c of plan.changes){const state=await postgresStore.readTenant(c.unitCode);if(Number(state.products.find(p=>p.id===c.productId)?.price)!==c.price)throw Error('Preço não confirmado.');}}catch(error){return sendJson(res,503,{error:'Alteração não confirmada. Tente novamente com o mesmo envio.'});}}
+    return sendJson(res,200,{ok:true,existing:plan.existing,changes:plan.changes,catalog:plan.catalog});
+  }
+
   if (urlPath === '/api/network/product-tax-sources' && req.method==='GET') {
     const access=providerAccess(req);if(!access)return sendJson(res,401,{error:'Entre na Central para copiar parâmetros fiscais.'});
     if(!permissionsFor(access).includes('products'))return sendJson(res,403,{error:'Sem permissão para Produtos na Central.'});
@@ -2889,7 +2901,7 @@ async function handleApi(req, res, urlPath) {
     if(!access)return sendJson(res,401,{error:"Entre na Central para gerenciar o catálogo."});
     if(!permissionsFor(access).includes('products'))return sendJson(res,403,{error:"Sem permissão para Produtos na Central."});
     const provider=readProvider();
-    if(req.method==='GET')return sendJson(res,200,{units:provider.clients.filter(c=>c.status==='Ativo').map(c=>({code:c.tenantCode,name:c.tradeName})),products:provider.networkProductCatalog||[]});
+    if(req.method==='GET'){const units=provider.clients.filter(c=>c.status==='Ativo').map(c=>({code:c.tenantCode,name:c.tradeName}));return sendJson(res,200,{units,products:provider.networkProductCatalog||[],unitProducts:units.flatMap(u=>readTenantState(u.code).products.map(p=>({unitCode:u.code,unitName:u.name,id:p.id,description:p.description,barcode:p.barcode||'',price:Number(p.price||0),active:p.active!==false,networkCatalogId:p.networkCatalogId||''})))});}
     const body=await readBody(req);
     let plan;try{const states=Object.fromEntries([...(Array.isArray(body.units)?body.units:[]),body.taxSource?.unitCode].filter(c=>provider.clients.some(t=>t.tenantCode===c)).map(c=>[c,readTenantState(c)]));plan=require('./src/server/network-catalog').plan(provider,states,body,access.username);}catch(error){return sendJson(res,422,{error:error.message});}
     for(const target of plan.targets)if(!target.existing){writeTenantState(target.code,target.state);appendTenantAudit(target.code,'Produto recebido da Central',`${plan.record.product.description} · cadastro ${plan.record.id} · estoque inicial zero`,access.username);}
