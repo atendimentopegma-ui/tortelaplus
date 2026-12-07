@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),net=
 const root=path.resolve(__dirname,'..'),dir=fs.mkdtempSync(path.join(os.tmpdir(),'tortela-offline-api-')),profile=fs.mkdtempSync(path.join(os.tmpdir(),'tortela-offline-browser-'));
 const source=fs.readFileSync(path.join(root,'src/app.js'),'utf8').replace(/\nboot\(\);/,'\n// isolated test controls startup');
 const op=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
-let server,context,base,session;
+let server,context,base,session;const testDeadline=setTimeout(()=>{console.error('Teste excedeu 180s');server?.kill();process.exit(1);},180000);
 const env={...process.env};for(const k of Object.keys(env))if(k==='DATABASE_URL'||k.startsWith('TORTELAPLUS_')||k.startsWith('PEGMA_'))delete env[k];
 async function call(route,method='GET',body,expected=200){const r=await fetch(base+route,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+session,'X-Pegma-Permission':'pdv'},body:body?JSON.stringify(body):undefined});const data=await r.json();assert.equal(r.status,expected,JSON.stringify(data).slice(0,180));return data;}
 async function start(){server=spawn(process.execPath,['server.js'],{cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe']});let errors='';server.stderr.on('data',d=>errors+=d);for(let i=0;i<100;i++){try{if((await fetch(base+'/api/health')).ok)return;}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('Server failed: '+errors.slice(-400));}
@@ -16,6 +16,7 @@ async function openPage(){context=await chromium.launchPersistentContext(profile
  let page=await openPage();await page.evaluate(async({reference,auth})=>{state=withDefaults(reference);sessionId=auth.sessionId;authUser=auth.user;currentMode='pdv';apiOnline=false;await DurableStore.acceptRemote(state);renderShell();},{reference,auth});
  for(const id of [op(1),op(2)]){const local=await page.evaluate(()=>structuredClone(state));const row=sale(local,id);await page.evaluate(async({local,row})=>{const before=structuredClone(state);state=withDefaults(local);await DurableStore.checkpoint(state,{base:before,operationId:row.operationId});await save({silent:true});},{local,row});}
  assert.equal((await page.evaluate(()=>DurableStore.read('cliente-exemplo'))).pending.filter(r=>r.envelope).length,2);
+
  // Another tab consumes both provisional numbers while this terminal is offline.
  for(const id of [op(3),op(4)]){state=(await call(route)).state;sale(state,id);await call(route,'POST',payload(state));}
  await context.close();auth=await login();page=await openPage();await page.evaluate(async auth=>{const recovered=await DurableStore.restore({settings:{tenantCode:'cliente-exemplo'},sales:[]},false);state=withDefaults(recovered.state);pendingLocalMemory=true;sessionId=auth.sessionId;authUser=auth.user;currentMode='pdv';apiOnline=true;lastPdvSaleId=state.sales.at(-1).id;renderShell();},auth);
@@ -30,5 +31,23 @@ async function openPage(){context=await chromium.launchPersistentContext(profile
  const altered=structuredClone(state);altered.sales[0].total=30;await call(route,'POST',payload(altered),409);
  await context.close();await stop();await start();auth=await login();state=(await call(route)).state;assert.equal(state.sales.length,4);assert.equal(state.products[0].stock,6);
  page=await openPage();const restored=await page.evaluate(async()=>DurableStore.restore({settings:{tenantCode:'cliente-exemplo'},sales:[],_meta:{revision:0}},true));assert.equal(restored.state.sales.length,4);assert.equal(restored.pending,false);
+
+ const oldRegister=structuredClone(state);
+ await page.evaluate(async({oldRegister,auth})=>{state=withDefaults(oldRegister);sessionId=auth.sessionId;authUser=auth.user;apiOnline=false;await DurableStore.acceptRemote(state);await save({silent:true});ensureSyncMonitor()?.stop();}, {oldRegister,auth});
+ await call('/api/tenant/cliente-exemplo/cash-register/close','POST',{user:'Operador',password:'123456',countedAmount:80});
+ const providerFixture=JSON.parse(fs.readFileSync(path.join(dir,'provider-state.json')));providerFixture.clients.forEach(c=>c.licenseExpiresAt='2099-12-31');fs.writeFileSync(path.join(dir,'provider-state.json'),JSON.stringify(providerFixture));let loginWrites=0;page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/api/tenant/cliente-exemplo/state'))loginWrites++;});
+ await page.evaluate(()=>{sessionId='';authUser=null;apiOnline=true;currentMode='pdv';loginInProgress=false;localStorage.setItem('tortelaplus-pdv-terminal-id','offline-terminal');renderLogin();});
+ await page.locator('#login-user').fill('Operador');await page.locator('#login-tenant').fill('cliente-exemplo');await page.locator('#login-pass').fill('123456');await page.locator('#login-submit').click();
+ try{await page.waitForFunction(()=>document.querySelector('.app-shell')&&!hasPendingLocalChanges(),null,{timeout:45000});}catch(error){console.log(JSON.stringify(await page.evaluate(async()=>({feedback:document.querySelector('#login-feedback')?.textContent,error:syncMonitorStatus.error,pending:hasPendingLocalChanges(),apiOnline,loginInProgress,register:state.cashRegister,journalPending:(await DurableStore.read('cliente-exemplo')).pending.length}))));throw error;}
+ session=await page.evaluate(()=>sessionId);assert.equal(loginWrites,0,'Login tentou reenviar snapshot antigo antes de conferir o servidor');
+ const afterLogin=await page.evaluate(async()=>({sales:state.sales.length,register:state.cashRegister,journal:await DurableStore.read('cliente-exemplo'),inProgress:loginInProgress}));
+ assert.equal(afterLogin.sales,4);assert.equal(afterLogin.register.open,false);assert.equal(afterLogin.journal.snapshot.pending,false);assert.equal(afterLogin.journal.pending.length,0);assert.equal(afterLogin.inProgress,false);
+ await page.evaluate(()=>ensureSyncMonitor()?.stop());
+ // An unconfirmed sale from a closed register must never be discarded to enter.
+ const protectedOp=op(50),protectedState=structuredClone(oldRegister);const protectedSale=sale(protectedState,protectedOp);
+ await page.evaluate(async({base,local,operationId})=>{state=withDefaults(base);await DurableStore.acceptRemote(state);const before=structuredClone(state);state=withDefaults(local);await DurableStore.checkpoint(state,{base:before,operationId});pendingLocalMemory=true;localStorage.setItem('tortelaplus-pending-sync','1');}, {base:oldRegister,local:protectedState,operationId:protectedOp});
+ const realConflict=await page.evaluate(async()=>{try{await loadTenantState('cliente-exemplo');return '';}catch(error){return error.message;}});assert.match(realConflict,/caixa da venda pendente mudou/);
+ const preservedPending=await page.evaluate(()=>DurableStore.read('cliente-exemplo'));assert(preservedPending.pending.some(r=>r.operationId===protectedOp));assert(preservedPending.snapshot.state.sales.some(s=>s.operationId===protectedOp));assert.equal((await call(route)).state.sales.length,4);
+ console.log('OK: login real com pendência falsa/cache de caixa aberto após fechamento confirmado; entra sem POST antigo nem alerta genérico, preserva quatro vendas e libera novo login; venda realmente não enviada permanece protegida.');
  console.log('OK: navegador real + IndexedDB + API + persistencia; 2 vendas offline/reinicio, 2 numeros ocupados em outra aba, ACK perdido apos gravar, monitor reenvia sozinho; 4 vendas/estoque 6/caixa 80 sem duplicacao; reinicio do servidor e cache antigo; recibo simples e nenhuma NFC-e.');
-})().catch(e=>{console.error(e.stack);process.exitCode=1;}).finally(async()=>{await context?.close().catch(()=>{});await stop();});
+})().catch(e=>{console.error(e.stack);process.exitCode=1;}).finally(async()=>{clearTimeout(testDeadline);await context?.close().catch(()=>{});await stop();});

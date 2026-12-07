@@ -501,7 +501,7 @@ let syncMonitorStatus={phase:'idle',checkedAt:0,confirmedAt:0,error:''};
 function ensureSyncMonitor(){
  if(syncMonitor||!window.SyncMonitor)return syncMonitor;
  syncMonitor=window.SyncMonitor.create({
-  sessionReady:()=>!!sessionId,
+  sessionReady:()=>!!sessionId&&!loginInProgress,
   hasPending:hasPendingLocalChanges,
   check:async()=>{const health=await api('/api/health',{timeoutMs:10000});if(health.ok!==true)throw Error('Servidor indisponível');const ping=await api('/api/auth/ping',{method:'POST',timeoutMs:10000,body:JSON.stringify({tenantCode:state.settings.tenantCode,sessionId})});if(ping.ok!==true)throw Error('O servidor não confirmou a sessão.');apiOnline=true;},
   send:()=>save({silent:true}),
@@ -570,6 +570,15 @@ function save(options={}) {
           preservePendingLocalState('A base do servidor foi reiniciada com dados locais pendentes');
           syncMonitorStatus.error='A base da central mudou. As vendas locais foram preservadas para conferencia; nao refaca as vendas.';
           showConnectionStatus();if(!options.silent)alert(syncMonitorStatus.error);return false;
+        }
+        if(error.status===423 || (error.status===409&&error.payload?.state&&window.DurableStore&&window.SaleSync&& (await window.DurableStore.read(tenantCode)).base)){
+          try{const remote=error.payload?.state|| (await api(`/api/tenant/${tenantCode}/state`,{timeoutMs:45000})).state;
+            await reconcileProtectedPending(tenantCode,remote);
+            if(!hasPendingLocalChanges())return true;
+            durableVersion=(await window.DurableStore.read(tenantCode)).snapshot?.version;
+            if(attempt<2)continue;
+            syncMonitorStatus.error=error.message;showConnectionStatus();return false;
+          }catch(reconciliationError){preservePendingLocalState(reconciliationError.message);syncMonitorStatus.error=reconciliationError.message;showConnectionStatus();return false;}
         }
         if (error.status === 409 && error.payload?.state) {
           const remote = error.payload.state;
@@ -771,7 +780,11 @@ async function loadTenantState(tenantCode) {
   if(hasPendingLocalChanges()){
     if(normalizeTenantCode(state.settings.tenantCode)!==normalizeTenantCode(tenantCode))throw Error('Existem pendências de outra unidade neste computador. Sincronize a unidade original antes de trocar.');
     preservePendingLocalState('Antes de carregar dados da central');
-    if(!apiOnline||await save()===false||hasPendingLocalChanges())throw Error('Há dados pendentes neste computador. Eles foram preservados; reconecte e sincronize antes de carregar dados da central.');
+    if(!apiOnline)throw Error('Servidor indisponível. A cópia local foi preservada.');
+    await syncChain.catch(()=>false);
+    const current=await api(`/api/tenant/${tenantCode}/state`,{timeoutMs:45000});
+    await reconcileProtectedPending(tenantCode,current.state);
+    if(hasPendingLocalChanges()&&(await save({silent:true})===false||hasPendingLocalChanges()))throw Error(syncMonitorStatus.error||'O envio não foi confirmado. A cópia local foi preservada; tente sincronizar novamente.');
   }
   if (!apiOnline) return;
   const beforeRemoteRead=JSON.stringify(state);
@@ -789,6 +802,26 @@ async function loadTenantState(tenantCode) {
   });
       cacheTenantState();
       if(window.DurableStore?.acceptRemote)await window.DurableStore.acceptRemote(state);
+}
+
+async function reconcileProtectedPending(tenantCode,remote){
+  if(!window.DurableStore||!window.SaleSync)throw Error('Atualize a aplicação para carregar a sincronização segura.');
+  if(state.settings.tenantCode!==tenantCode||remote.settings?.tenantCode!==tenantCode)throw Error('Existem pendências de outra unidade. Entre na loja original para sincronizar.');
+  const live=structuredClone(state),journal=await window.DurableStore.read(tenantCode);
+  if(!window.SaleSync.equal(live,state))throw Error('Os dados locais mudaram durante a conferência. Tente novamente.');
+  if(live._meta?.dataEpoch&&remote._meta?.dataEpoch&&live._meta.dataEpoch!==remote._meta.dataEpoch)throw Error('A base da Central mudou. As vendas locais foram preservadas para conferência.');
+  const rebased=window.SaleSync.rebase(remote,live,journal.pending,journal.base),candidate=withDefaults(rebased.state),confirmed=withDefaults({...remote,provider:live.provider,settings:{...remote.settings,user:live.settings.user}});
+  const pending=rebased.remaining.length>0||!window.SaleSync.businessEqual(candidate,confirmed);
+  preservePendingLocalState('Conferência segura com o estado atual do servidor');
+  const version=await window.DurableStore.checkpoint(pending?candidate:confirmed,{rebased:rebased.remaining,confirmedBase:rebased.base});
+  await window.DurableStore.acknowledge(tenantCode,(remote.sales||[]).map(s=>s.operationId).filter(Boolean),pending?undefined:version,pending?undefined:confirmed);
+  if(!window.SaleSync.equal(live,state))throw Error('Os dados locais mudaram durante a conferência. A cópia protegida foi mantida.');
+  const lastOperation=live.sales.find(s=>s.id===lastPdvSaleId)?.operationId;
+  state=pending?candidate:confirmed;
+  if(lastOperation)lastPdvSaleId=state.sales.find(s=>s.operationId===lastOperation)?.id||lastPdvSaleId;
+  pendingLocalMemory=pending;
+  try{cacheTenantState();if(pending)localStorage.setItem('tortelaplus-pending-sync','1');else{localStorage.removeItem('tortelaplus-pending-sync');localStorage.setItem('tortelaplus-last-confirmed-'+tenantCode,new Date().toISOString());}}catch{}
+  syncMonitorStatus.error='';showConnectionStatus();return !pending;
 }
 
 function pdvTerminalId() {
@@ -868,7 +901,7 @@ async function startSession(tenantCode, user, password) {
   sessionStorage.setItem("tortelaplus-session-id", sessionId);
   sessionStorage.setItem("tortelaplus-auth-user", JSON.stringify(authUser));
   state.provider = result.provider;
-  ensureSyncMonitor()?.start();
+  if(!loginInProgress)ensureSyncMonitor()?.start();
 }
 
 function endSession() {
@@ -1155,6 +1188,7 @@ function renderLogin() {
     event.preventDefault();
     if (loginInProgress) return;
     loginInProgress = true;
+    ensureSyncMonitor()?.stop();
     const submitButton = byId("login-submit");
     const feedback = byId("login-feedback");
     if (submitButton) {
@@ -1179,7 +1213,6 @@ function renderLogin() {
     let requestedTenant=normalizeTenantCode(byId('login-tenant').value||state.settings.tenantCode);if(requestedTenant==='tortela-plus')requestedTenant='cliente-exemplo';
     if(hasPendingLocalChanges()&&requestedTenant!==normalizeTenantCode(state.settings.tenantCode)){const message='Há dados pendentes da unidade '+state.settings.tenantCode+'. Entre nessa unidade e sincronize antes de trocar.';if(feedback)feedback.textContent=message;loginInProgress=false;if(submitButton){submitButton.disabled=false;submitButton.textContent='Entrar';}return;}
     state.settings.user = byId("login-user").value || "Operador";
-    state.settings.company = byId("login-company").value || "Minha Empresa";
     state.settings.tenantCode = normalizeTenantCode(byId("login-tenant").value || state.settings.tenantCode);
     if (state.settings.tenantCode === "tortela-plus") state.settings.tenantCode = "cliente-exemplo";
     if (apiOnline) {
@@ -1199,7 +1232,7 @@ function renderLogin() {
         return;
       }
     }
-    save();
+    loginInProgress=false;cacheTenantState();ensureSyncMonitor()?.start();
     if (licenseStatus().expired) {
       renderLicenseGate();
       return;

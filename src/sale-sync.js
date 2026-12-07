@@ -2,6 +2,7 @@
  const copy=v=>structuredClone(v);
  const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
  const equal=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+ function businessEqual(a,b){const view=s=>{const v=copy(s);for(const k of ['provider','_meta','users','coupons','couponRedemptions','loyaltyLedger','auditLogs'])delete v[k];if(v.settings)delete v.settings.user;return v;};return equal(view(a),view(b));}
  const collections=['sales','cash','receivables','stockMovements','stockLots','stockSerials','pdvTables','fiscalQueue'];
  const next=rows=>Math.max(0,...rows.map(r=>Number(r.id)||0))+1;
  function capture(base,after,operationId){
@@ -58,6 +59,7 @@
   for(const stock of envelope.stocks){const p=state.products.find(p=>p.id===stock.productId);if(!p)throw Error('Produto pendente nao encontrado.');p.stock=Number(p.stock||0)+stock.delta;}
  }
  function rebase(remote,local,records,base){
+  const tenant=local.settings?.tenantCode;if(!tenant||remote.settings?.tenantCode!==tenant||(base&&base.settings?.tenantCode!==tenant))throw Error('Não é permitido conciliar dados de lojas diferentes.');
   const absent=(local.sales||[]).filter(s=>s.operationId&&!(remote.sales||[]).some(r=>r.operationId===s.operationId));
   const missing=absent.filter(s=>!records.some(r=>r.operationId===s.operationId&&r.envelope));
   if(missing.length)throw Error('Venda antiga sem movimentos protegidos; mantenha a copia para recuperacao assistida.');
@@ -66,16 +68,21 @@
   const rolled=copy(local);for(const row of [...pending].reverse())undo(rolled,row.envelope);
   const before=copy(base),other=copy(remote);
   for(const key of ['_meta','provider','users','coupons','couponRedemptions','loyaltyLedger']){delete rolled[key];delete before[key];delete other[key];}
+  // Register operations are accepted only through authenticated server routes.
+  // A stale cached copy is never a new request to open/close a register.
+  for(const key of ['cashRegister','cashRegisters','cashClosures']){delete rolled[key];delete before[key];delete other[key];}
   // These are server-owned. A stale terminal must never revert print mode,
   // fiscal settings, authorizations or another terminal's register.
   for(const key of ['user','pdvTerminals','pdvPrintMode','fiscalEnvironment'])if(before.settings[key]!==undefined)rolled.settings[key]=copy(before.settings[key]);else delete rolled.settings[key];
   const audit=[...(remote.auditLogs||[]),...(local.auditLogs||[])];delete rolled.auditLogs;delete before.auditLogs;delete other.auditLogs;
   const result=merge(before,rolled,other);
+  for(const key of ['cashRegister','cashClosures'])if(remote[key]!==undefined)result[key]=copy(remote[key]);
+  delete result.cashRegisters;
   result.settings={...result.settings,pdvTerminals:copy(remote.settings.pdvTerminals),pdvPrintMode:remote.settings.pdvPrintMode,fiscalEnvironment:remote.settings.fiscalEnvironment,user:local.settings.user};result._meta=copy(remote._meta);result.provider=copy(local.provider);
   const auditKey=entry=>{const row=copy(entry);delete row.id;return JSON.stringify(canonical(row));};result.auditLogs=copy(remote.auditLogs||[]);const auditSeen=new Set(result.auditLogs.map(auditKey));for(const entry of audit){const key=auditKey(entry);if(auditSeen.has(key))continue;auditSeen.add(key);result.auditLogs.push({...copy(entry),id:next(result.auditLogs)});}
   for(const key of ['users','coupons','couponRedemptions','loyaltyLedger'])if(remote[key]!==undefined)result[key]=copy(remote[key]);
   const remaining=[];for(const row of pending){const previous=copy(result);replay(result,row.envelope);if(!remote.sales.some(s=>s.operationId===row.operationId))remaining.push({...row,sale:copy(result.sales.find(s=>s.operationId===row.operationId)),envelope:capture(previous,result,row.operationId)});}
   return {state:result,remaining,base:copy(remote)};
  }
- return {capture,rebase,equal};
+ return {capture,rebase,equal,businessEqual};
 });
