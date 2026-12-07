@@ -40,6 +40,25 @@
   }
   for(const stock of envelope.stocks){const p=state.products.find(p=>p.id===stock.productId);if(!p)throw Error('Produto da venda nao encontrado.');p.stock=Number(p.stock||0)-stock.delta;}
  }
+ function reconcileNewPeople(base,local,remote,pending){
+  const remap=new Map(),reserved=[...(local.people||[]),...(remote.people||[])];
+  for(const person of local.people||[]){
+   if((base.people||[]).some(p=>p.id===person.id))continue;
+   const collision=(remote.people||[]).find(p=>p.id===person.id);
+   if(!collision||equal(person,collision))continue;
+   const doc=p=>String(p.document||'').replace(/\D/g,'');
+   if(!doc(person)||!doc(collision)||doc(person)===doc(collision))continue;
+   // Independent additions may share a numeric ID, but never share identity.
+   // Keep both records; only references originating in this local copy move.
+   if((remote.people||[]).some(p=>doc(p)===doc(person)))throw Error('Cliente local já possui outro cadastro na Central; preserve a cópia para conferência.');
+   const old=person.id,id=next(reserved);remap.set(old,id);person.id=id;reserved.push({id});
+  }
+  if(!remap.size)return;
+  const refs=new Set(['customerId','personId','supplierId','clientId']);
+  function update(value){if(!value||typeof value!=='object')return;for(const [key,item]of Object.entries(value)){if(refs.has(key)&&remap.has(item))value[key]=remap.get(item);else if(item&&typeof item==='object')update(item);}}
+  for(const [key,value]of Object.entries(local)){if(key==='people')continue;if(key==='sales'){for(const sale of value)if(!(remote.sales||[]).some(s=>s.operationId&&s.operationId===sale.operationId))update(sale);}else update(value);}
+  for(const row of pending)if(!(remote.sales||[]).some(s=>s.operationId===row.operationId))update(row);
+ }
  function replay(state,envelope){
   const existing=state.sales.find(s=>s.operationId===envelope.operationId);
   if(existing){const a=copy(existing),b=copy(envelope.sale);delete a.id;delete a.recoveryOriginalId;delete b.id;delete b.recoveryOriginalId;if(!equal(a,b))throw Error('Operacao ja registrada com outros dados.');return;}
@@ -64,8 +83,9 @@
   const missing=absent.filter(s=>!records.some(r=>r.operationId===s.operationId&&r.envelope));
   if(missing.length)throw Error('Venda antiga sem movimentos protegidos; mantenha a copia para recuperacao assistida.');
   if(!base)throw Error('Copia de referencia ausente; dados locais preservados para conferencia.');
-  const pending=local.sales.map(s=>records.find(r=>r.envelope&&r.operationId===s.operationId)).filter(Boolean);
+  const pending=copy(local.sales.map(s=>records.find(r=>r.envelope&&r.operationId===s.operationId)).filter(Boolean));
   const rolled=copy(local);for(const row of [...pending].reverse())undo(rolled,row.envelope);
+  reconcileNewPeople(base,rolled,remote,pending);
   const before=copy(base),other=copy(remote);
   for(const key of ['_meta','provider','users','coupons','couponRedemptions','loyaltyLedger']){delete rolled[key];delete before[key];delete other[key];}
   // Register operations are accepted only through authenticated server routes.
