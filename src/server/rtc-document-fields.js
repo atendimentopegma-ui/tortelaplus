@@ -8,6 +8,10 @@ function returnReferenceMode(settings,row,items=row.items||[]) {
 }
 function documentFieldsErrors(settings,row,items) {
   const errors=[],policy=rtcPolicy(settings,row);
+  // Do not silently drop optional fields belonging to specialized operations.
+  const specialFields=['gIdentificacaoAdicional','gContranotaPR','cCIBObra','gPagAntecipado','advancePayments'];
+  for(const field of specialFields)if(row[field]!==undefined)errors.push('Operação especial '+field+' requer fluxo fiscal específico validado; campo não será ignorado');
+  for(const [index,item]of items.entries())for(const field of ['nDPI','identProd','gRedBC','indTransicao408','dPerda','xDecPag','indRefPerda','gPagAntecipado'])if(item[field]!==undefined)errors.push('Operação especial '+field+' no item '+(index+1)+' requer fluxo fiscal específico validado; campo não será ignorado');
   const purpose=Number(row.purpose || (['return','exchange-return'].includes(row.operationType)?4:1));
   if (![1,2,3,4,5,6].includes(purpose)) errors.push('finalidade fiscal invalida');
   if(row.model==='NFC-e' && purpose!==1)errors.push('NFC-e permite apenas finalidade normal');

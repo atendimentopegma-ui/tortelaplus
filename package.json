@@ -43,7 +43,8 @@
     "verify:preparation": "node scripts/verify-item-preparation.js",
     "verify:company-profile": "node scripts/verify-company-profile.js && node scripts/verify-company-profile-ui.js",
     "verify:offline-sync": "node scripts/verify-sale-sync.js && node scripts/verify-sync-monitor.js && node scripts/verify-durable-store-browser.js && node scripts/verify-offline-sale-browser-api.js",
-    "verify:network-catalog": "node scripts/verify-network-product-catalog.js && node scripts/verify-network-product-catalog-ui.js"
+    "verify:network-catalog": "node scripts/verify-network-product-catalog.js && node scripts/verify-network-product-catalog-ui.js",
+    "verify:rtc-december": "node scripts/verify-rtc-december-2026.js && node scripts/verify-reform-live-rules.js && node scripts/verify-fiscal-xml-reform.js && node scripts/verify-rtc-simples.js"
   },
   "keywords": [
     "erp",

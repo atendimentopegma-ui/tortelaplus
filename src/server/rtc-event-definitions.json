@@ -1,4 +1,10 @@
 {
+  "211134": {
+    "description": "Aceite de crédito na apuração por emissão de nota de débito",
+    "author": 2,
+    "field": "indAceitacao",
+    "values": ["0", "1"]
+  },
   "112110": {
     "description": "Informação de efetivo pagamento integral para liberar crédito presumido do adquirente",
     "author": 1,
@@ -17,6 +23,7 @@
     ]
   },
   "212110": {
+    "currentDescription": "Manifestação sobre Pedido de Transferência de Crédito de IBS em Operações de Sucessão",
     "description": "Manifestação sobre Pedido de Transferência de Crédito de IBS em Operação de Sucessão",
     "author": 8,
     "field": "indAceitacao",
@@ -26,6 +33,7 @@
     ]
   },
   "212120": {
+    "currentDescription": "Manifestação sobre Pedido de Transferência de Crédito de CBS em Operações de Sucessão",
     "description": "Manifestação sobre Pedido de Transferência de Crédito de CBS em Operação de Sucessão",
     "author": 8,
     "field": "indAceitacao",

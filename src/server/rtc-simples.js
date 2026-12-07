@@ -4,7 +4,7 @@ const {profile}=require('../fiscal-regimes');
 function plan(settings,row,policy){
  const crt=profile(settings).crt;
  const regime=String(settings.ibsCbsRegime||(['1','2'].includes(crt)&&settings.reformRegularRegime===true?'1':''));
- const active=policy.year>=2027||row.includeSimplesReform===true;
+ const active=(policy.year>=2027&&policy.emit)||row.includeSimplesReform===true;
  const pending=crt==='3'&&['2','3','4'].includes(regime),simple=['1','2'].includes(crt);
  return {crt,regime,active,activityRequired:active&&(simple||pending),snOnly:active&&crt==='1'&&regime!=='1',
   cbsZero:active&&crt==='2'&&regime!=='1',

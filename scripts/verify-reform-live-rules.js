@@ -10,7 +10,7 @@ const regular=structuredClone(state);regular.settings.reformRegularRegime=true;
 xml=generateNfeXml(regular,row,{csc:'TESTE'});assert(xml.includes('<vBC>100.00</vBC>'));assert(xml.includes('<vIBSUF>0.10</vIBSUF>'));assert(xml.includes('<vCBS>0.90</vCBS>'));assert(xml.includes('<vNFTot>100.00</vNFTot>'),'Tributos RTC nao somados ao total em 2026');
 regular.products[0].reform={cst:'000',classTrib:'000001',ibsUfRate:17.5,ibsCityRate:2.5,cbsRate:0.9};assert(validateNfeState(regular,row).some(e=>e.includes('deve ser 0.1%')),'Rejeita parametros antigos de IBS');
 const invalid=structuredClone(state);invalid.products[0].ncm='00000000';assert(validateNfeState(invalid,row).some(e=>e.includes('NCM')),'Nao mascara NCM zerado com regra generica');
-invalid.products[0].ncm='19059090';invalid.products[0].reform={cst:'',classTrib:''};assert(validateNfeState(invalid,{...row,date:'2027-01-02'}).some(e=>e.includes('classificacao tributaria')),'2027 exige classificacao explicita');
+invalid.products[0].ncm='19059090';invalid.products[0].reform={cst:'',classTrib:''};assert(validateNfeState(invalid,{...row,date:'2027-03-01'}).some(e=>e.includes('classificacao tributaria')),'Marco/2027 exige classificacao explicita no varejo do Simples');
 assert(validateClassificationPair(DEFAULT_REFORM_TAX_TABLES,{cst:'0000',classTrib:'000001',model:'NFC-e'}).length);
 assert(validateClassificationPair(DEFAULT_REFORM_TAX_TABLES,{cst:'000',classTrib:'000002',model:'NFC-e'}).length);
 console.log('OK - tabela oficial completa, cronograma do Simples, NCM por produto, aliquota zero, taxas 2026 e total de transicao.');

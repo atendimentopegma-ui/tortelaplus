@@ -1,0 +1,71 @@
+TORTELA — ATUALIZAÇÃO LOCAL RTC DE 07/12/2026
+
+Estado: preparado e testado localmente. Não publicado, não instalado na loja,
+sem emissão real e sem mudança do PDV em recibo simples.
+
+Correções realizadas
+- Referências NT 2025.002 v1.60, Simples v1.01, pagamentos v1.02 e valor líquido v1.02.
+- Calendário separado por ambiente, modelo e etapa. Varejo NF-e/NFC-e do Simples
+  com início de reporte obrigatório em 01/03/2027, conforme cronograma consultado.
+  As obrigações tributárias/apuração não são adiadas por esse calendário técnico.
+  Preenchimento explícito permitido dentro da disponibilidade do schema.
+- Regime normal preservado; nenhuma alíquota efetiva do Simples é presumida.
+- Schemas oficiais PL_010i_v1.02 e eventos, sem editar os arquivos da SVRS.
+  Hashes no rtc-manifest.json. Schema 010h preservado para validação histórica.
+- Fronteiras da NT principal: produção 14/12/2026, 22/03/2027, 26/04/2027.
+- Tipos de débito 03/08 recusados a partir da primeira etapa; sem conversão automática.
+- Competência exigida nas transferências de crédito do leiaute novo.
+- Descrições de eventos de sucessão compatíveis com o schema por etapa.
+- Evento 211134 de aceite de crédito validado localmente, condicionado a nota de
+  débito tipo 09 autorizada, destinatário correto, declaração explícita e calendário.
+- Eventos novos especializados ainda sem fluxo implementado são identificados e
+  bloqueados. Campos especiais não suportados não são ignorados silenciosamente.
+- Impressão local NFC-e: total vNFTot quando informado, pagamentos, troco, cliente
+  identificado e bloco TRIBUTOS MERAMENTE INFORMATIVOS com valores do XML.
+  Valores ausentes não viram tributos estimados; não há segunda soma de impostos.
+- Split payment continua bloqueado em produção enquanto não houver ativação
+  efetiva confirmada e fluxo validado; disponibilidade do schema não o ativa.
+
+Validação executada
+- 66 XMLs sintéticos aprovados nos XSDs correspondentes à data/ambiente.
+- Casos normais, sete enquadramentos do Simples, MEI, reduções, diferimentos,
+  monofasia, créditos, devoluções, transferências e eventos suportados.
+- Motor TortelaFiscalLocal e TortelaFiscalStore: assinatura e validação nativas
+  com certificado local e schemas novos; campos do Simples preservados.
+  Métodos enviar/consultar/statusservico não foram invocados.
+- API isolada com empresas separadas; autorização e recusas de acesso cruzado.
+- Fluxo PDV validado em testes: venda protegida, autorização e impressão única.
+- Cupom de exemplo sintético conferido visualmente; sem impressão física.
+
+Limites — não declarar adequação irrestrita
+1. Esta entrega cobre o emissor de varejo e os fluxos suportados. Operações
+   especiais novas (por exemplo reduções de base de bens de capital, contranota,
+   antecipação por item e parte dos eventos de 2027) continuam bloqueadas até
+   implementação específica. Ter schema não significa ter o fluxo completo.
+2. Nota de perda/estorno nas regras da terceira etapa exige fluxo específico
+   de dPerda/indRefPerda; transmissão fica bloqueada quando não há suporte.
+3. O DANFE modelo 55 delegado ao motor externo não foi certificado visualmente
+   contra todas as alterações da NT 2026.010 v1.10. A impressão local alterada é
+   de NFC-e modelo 65. Não são o mesmo documento auxiliar.
+4. O agente instalado na loja ainda precisa receber a versão preparada e ser
+   conferido nela; os testes nativos desta entrega ocorreram neste computador.
+5. Contabilidade deve confirmar enquadramento IBS/CBS, atividade, competência,
+   alíquotas efetivas e classificações reais por CNPJ/produto. Nada foi inventado.
+6. XML válido/assinado não é autorização SEFAZ. Não foi emitida nota real.
+
+Fontes primárias consultadas e baixadas
+SVRS: https://dfe-portal.svrs.rs.gov.br/Nfe/Documentos
+Arquivos obtidos pelo endpoint DownloadArquivoEstatico da própria SVRS:
+PL_010i_v1.02.zip; NT_2025.002_v1.60_RTC_NF-e_IBS_CBS_IS.pdf;
+NT_2026.011.v_1_0 _Eventos_RTC.pdf; NT_2026.005_v1.01_RTC_SimplesNacional.pdf;
+NT_2026.006_v1.02_RTC_VinculacaoPagamento.pdf;
+NT_2026.008_v1.02_RTC_ValorLiquido.pdf.
+Cronograma RFB:
+https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/acoes-e-programas/reforma-tributaria-do-consumo/orientacoes-da-reforma-tributaria/cronograma
+Manual NFC-e v6.1 e NT DANFE v1.10: cópias dos documentos aprovados pelo ATC14
+obtidas da MG Contécnica; endereço e origem registrados no relatório de conferência.
+
+Publicação
+Não executar push, instalar na loja, reiniciar serviços ou ativar cupom fiscal
+como parte desta preparação local. Publicação depende de revisão e autorização.
+Preservar backup geral antes de qualquer atualização no provedor.

@@ -1,6 +1,6 @@
 const codes=require('./credit-codes-official.json').codes;
 const {requireNumber,round,tag,esc}=require('./advanced-fiscal');
-const {fiscalDate}=require('./rtc-policy');
+const {fiscalDate,rtcPolicy}=require('./rtc-policy');
 const digits=v=>String(v||'').replace(/\D/g,'');
 const pick=(s,n)=>s.match(new RegExp('<'+n+'(?:\\s[^>]*)?>([^<]*)</'+n+'>'))?.[1]||'';
 function source(xml,row){
@@ -30,11 +30,13 @@ function lifecycle(settings,row,event){
   if(!event.paymentProof||!eligible)throw Error('Quitacao exige comprovante e item com codigo de credito sujeito a declaracao de pagamento vigente');
  }
  if(type==='211128'&&src.purpose!==5)throw Error('Aceite de debito exige nota de credito');
+ if(type==='211134'&&(src.purpose!==6||src.debitType!=='09'))throw Error('Aceite de crédito exige nota de débito tipo 09 autorizada');
  if(['212110','212120'].includes(type)&&(src.purpose!==6||src.debitType!=='05'||!src.items.some(i=>i.classTrib==='800001')))throw Error('Manifestacao de sucessora exige transferencia por sucessao');
- const detail='<detEvento versao="1.00"><descEvento>'+esc(definition.description)+'</descEvento><cOrgaoAutor>'+org+'</cOrgaoAutor><tpAutor>'+author+'</tpAutor><verAplic>TortelaPlus-RTC</verAplic><'+definition.field+'>'+value+'</'+definition.field+'></detEvento>',id='ID'+type+src.key+String(sequence).padStart(2,'0');
+ const detail='<detEvento versao="1.00"><descEvento>'+esc(rtcPolicy(settings,{model:'NF-e',issuedAt:event.at||new Date().toISOString()}).rtcStage>=1?(definition.currentDescription||definition.description):definition.description)+'</descEvento><cOrgaoAutor>'+org+'</cOrgaoAutor><tpAutor>'+author+'</tpAutor><verAplic>TortelaPlus-RTC</verAplic><'+definition.field+'>'+value+'</'+definition.field+'></detEvento>',id='ID'+type+src.key+String(sequence).padStart(2,'0');
  return {xml:'<envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><idLote>1</idLote><evento versao="1.00"><infEvento Id="'+id+'"><cOrgao>'+org+'</cOrgao><tpAmb>'+src.environment+'</tpAmb><CNPJ>'+doc+'</CNPJ><chNFe>'+src.key+'</chNFe><dhEvento>'+timestamp(event.at)+'</dhEvento><tpEvento>'+type+'</tpEvento><nSeqEvento>'+sequence+'</nSeqEvento><verEvento>1.00</verEvento>'+detail+'</infEvento></evento></envEvento>',detail,summary:{ibs:0,cbs:0,items:src.items.length,declaration:value,type},sequence};
 }
 function build(settings,row,event){
+ require('./rtc-event-policy').assertEventAvailability(settings,event);
  if(event.type&&String(event.type)!=='211110')return lifecycle(settings,row,event);
  const src=source(row.sourceXml||row.xml||'',row),document=digits(settings.document),author=Number(event.author),date=fiscalDate({issuedAt:event.at||new Date().toISOString()}),sequence=Number(event.sequence||1);
  if(![1,2].includes(author)||(author===1?src.emitter:src.recipient)!==document)throw Error('Autor do evento nao corresponde ao emitente/destinatario da NF-e');
