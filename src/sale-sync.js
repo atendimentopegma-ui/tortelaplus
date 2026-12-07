@@ -20,6 +20,7 @@
  function merge(base,local,remote,path=''){
   if(equal(local,base))return copy(remote);
   if(equal(remote,base)||equal(local,remote))return copy(local);
+  if(base===undefined&&/^people\.id:/.test(path)&&local&&remote){const doc=v=>String(v.document||'').replace(/\D/g,'');if(doc(local)&&doc(local)===doc(remote))return merge({},local,remote,path);}
   if(Array.isArray(base)&&Array.isArray(local)&&Array.isArray(remote)&&[...base,...local,...remote].every(r=>r&&typeof r==='object'&&r.id!==undefined)){
    const key=r=>path==='sales'&&r.operationId?'op:'+r.operationId:'id:'+r.id;
    const bm=new Map(base.map(r=>[key(r),r])),lm=new Map(local.map(r=>[key(r),r])),rm=new Map(remote.map(r=>[key(r),r]));
@@ -47,7 +48,14 @@
    const collision=(remote.people||[]).find(p=>p.id===person.id);
    if(!collision||equal(person,collision))continue;
    const doc=p=>String(p.document||'').replace(/\D/g,'');
-   if(!doc(person)||!doc(collision)||doc(person)===doc(collision))continue;
+   if(doc(person)&&doc(person)===doc(collision)){
+    // Online customer registration can confirm this addition before the full
+    // state checkpoint. Merge complementary server fields for the same CPF.
+    // Conflicting values remain protected instead of choosing either copy.
+    const combined=merge({},person,collision,'people.id:'+person.id);
+    Object.assign(person,combined);continue;
+   }
+   if(!doc(person)||!doc(collision))continue;
    // Independent additions may share a numeric ID, but never share identity.
    // Keep both records; only references originating in this local copy move.
    if((remote.people||[]).some(p=>doc(p)===doc(person)))throw Error('Cliente local já possui outro cadastro na Central; preserve a cópia para conferência.');
